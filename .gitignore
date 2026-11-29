@@ -1,0 +1,11 @@
+# Build output
+bin/
+obj/
+*.pdb
+
+# IDE / OS
+.idea/
+.vs/
+*.user
+*.DotSettings.user
+.DS_Store

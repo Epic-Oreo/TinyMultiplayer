@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Shared settings for every project in this solution (imported by each .csproj).
+
+  GameDir points at the Tiny Terraces install. Override it without editing this file with
+    msbuild -p:GameDir="/path/to/TinyTerraces"
+  Every build copies the mod's DLL (and .pdb) into the game's Mods folder. Turn that off with
+    msbuild -p:CopyToGameMods=false
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Tiny Terraces/TinyTerraces</GameDir>
+    <GameManagedDir>$(GameDir)/Tiny Terraces_Data/Managed</GameManagedDir>
+    <GameMissingLibsDir>$(GameDir)/missingLibs</GameMissingLibsDir>
+    <MelonLoaderDir>$(GameDir)/MelonLoader/net472</MelonLoaderDir>
+    <GameModsDir>$(GameDir)/Mods</GameModsDir>
+    <CopyToGameMods Condition="'$(CopyToGameMods)' == ''">true</CopyToGameMods>
+  </PropertyGroup>
+
+  <Target Name="CopyModToGame" AfterTargets="Build" Condition="'$(CopyToGameMods)' == 'true'">
+    <ItemGroup>
+      <_TinyModFiles Include="$(TargetPath)" />
+      <_TinyModFiles Include="$(TargetDir)$(TargetName).pdb" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+    </ItemGroup>
+    <Warning Condition="!Exists('$(GameModsDir)')" Text="Game Mods folder not found, not copying: $(GameModsDir)" />
+    <!--
+      Under CrossOver/Wine (macOS, Linux) nothing locks a loaded mod DLL, so overwriting it while the game
+      runs succeeds and corrupts the running mod: every method Mono compiles after that point is read from
+      the new file and fails with "BadImageFormatException: Method has zero rva" (2026-11-24). So don't copy
+      while the game is running. pgrep exits 0 when it finds the process.
+    -->
+    <Exec Condition="'$(OS)' != 'Windows_NT' And Exists('$(GameModsDir)')" Command="pgrep -f &quot;Tiny Terraces[.]exe&quot; &gt;/dev/null" IgnoreExitCode="true" StandardOutputImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_TinyGameRunning" />
+    </Exec>
+    <Warning Condition="'$(_TinyGameRunning)' == '0'" Text="Tiny Terraces is running, so $(TargetFileName) was NOT copied to Mods (replacing a loaded mod breaks it). Quit the game and build again." />
+    <!-- ContinueOnError: on Windows a running game has the DLL locked; warn instead of failing the build. -->
+    <Copy Condition="Exists('$(GameModsDir)') And '$(_TinyGameRunning)' != '0'" SourceFiles="@(_TinyModFiles)" DestinationFolder="$(GameModsDir)" ContinueOnError="true" />
+    <Message Condition="Exists('$(GameModsDir)') And '$(_TinyGameRunning)' != '0'" Importance="high" Text="$(TargetFileName) -> $(GameModsDir)" />
+  </Target>
+</Project>

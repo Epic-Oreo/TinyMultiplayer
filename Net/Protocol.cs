@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace TinyMultiplayer.Net
+{
+  /// <summary>Message types. Every frame is a 4-byte little-endian length, then this type byte, then its fields.</summary>
+  public enum Msg : byte
+  {
+    /// <summary>client → host: ushort protocol version, then string mod version, string name, string game version,
+    /// ushort count + that many content ids (sorted)</summary>
+    Hello = 1,
+    /// <summary>host → client: byte your player id</summary>
+    Welcome = 2,
+    /// <summary>host → client: string reason. The host closes the connection after it.</summary>
+    Reject = 3,
+    /// <summary>host → all: byte count, then per player: byte id, string name, ushort ping ms</summary>
+    Players = 4,
+    /// <summary>host → client: double host time. The client sends the same bytes back as Pong.</summary>
+    Ping = 5,
+    Pong = 6,
+    /// <summary>client → host: bool visible, float x, float y (world position of the mouse on the farm)</summary>
+    Cursor = 7,
+    /// <summary>host → all: byte count, then per visible cursor: byte id, float x, float y</summary>
+    Cursors = 8,
+    /// <summary>host → client, after Welcome: int total bytes, int offset, then the bytes of one chunk of the host's save file</summary>
+    Snapshot = 9,
+    /// <summary>client → host: my copy of the farm has finished loading; send world updates from now on</summary>
+    Ready = 10,
+    /// <summary>host → ready clients: farm state (format owned by the mod, WorldSync.cs; the network layer only carries it)</summary>
+    World = 11,
+    /// <summary>client → host: a batch of player actions (ActionCodec), sent only by a client that is Ready</summary>
+    Action = 12,
+  }
+
+  /// <summary>Wire format and limits. No Unity or MelonLoader here, so Tools/MpCli.cs can use it under plain mono.</summary>
+  public static class Protocol
+  {
+    /// <summary>Bump on any change to the messages. Host and client must match.</summary>
+    public const ushort Version = 14;
+    public const int DefaultPort = 7777;
+    /// <summary>Largest frame either side accepts (the step 2 save snapshot is sent in 256 KB chunks).</summary>
+    public const int MaxFrame = 1 << 20;
+    public const int MaxClients = 3;
+    public const int MaxNameLength = 24;
+    /// <summary>Seconds a new connection gets to send Hello.</summary>
+    public const double HandshakeTimeout = 10;
+    /// <summary>Seconds without any message before a peer counts as gone.</summary>
+    public const double SilenceTimeout = 15;
+    /// <summary>The save snapshot is sent in pieces of this size.</summary>
+    public const int SnapshotChunk = 256 * 1024;
+    /// <summary>Largest save snapshot a client accepts.</summary>
+    public const int MaxSnapshot = 64 * 1024 * 1024;
+    public const int MaxContentIds = 20000;
+
+    /// <summary>Seconds between cursor updates (15 Hz), sent only when something moved.</summary>
+    public const double CursorInterval = 1.0 / 15;
+
+    /// <summary>Builds one length-prefixed frame.</summary>
+    public static byte[] Frame(Msg type, Action<BinaryWriter> write = null)
+    {
+      var ms = new MemoryStream();
+      var w = new BinaryWriter(ms, Encoding.UTF8);
+      w.Write(0); // length, filled in below
+      w.Write((byte)type);
+      write?.Invoke(w);
+      w.Flush();
+      var frame = ms.ToArray();
+      int length = frame.Length - 4;
+      if (length > MaxFrame) throw new InvalidOperationException($"{type} message is {length} bytes, over the {MaxFrame} limit");
+      WriteInt(frame, length);
+      return frame;
+    }
+
+    internal static void WriteInt(byte[] b, int v)
+    {
+      b[0] = (byte)v; b[1] = (byte)(v >> 8); b[2] = (byte)(v >> 16); b[3] = (byte)(v >> 24);
+    }
+
+    internal static int ReadInt(byte[] b) => b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24;
+
+    /// <summary>"1.2.3.4", "1.2.3.4:7777" or "host.name:7777". IPv4 and host names only.</summary>
+    public static bool TryParseAddress(string text, out string host, out int port)
+    {
+      host = text?.Trim();
+      port = DefaultPort;
+      if (string.IsNullOrEmpty(host)) return false;
+      int colon = host.LastIndexOf(':');
+      if (colon < 0) return true;
+      if (!int.TryParse(host.Substring(colon + 1), out port) || port < 1 || port > 65535) return false;
+      host = host.Substring(0, colon);
+      return host.Length > 0;
+    }
+
+    /// <summary>
+    /// Null when both sides have the same content, else a message for the joiner, e.g.
+    /// "Mod content differs. Only the host has: item:A, item:B. Only you have: plant:C."
+    /// </summary>
+    public static string ContentDifference(IEnumerable<string> host, IEnumerable<string> joiner)
+    {
+      var h = new HashSet<string>(host);
+      var j = new HashSet<string>(joiner);
+      var hostOnly = h.Where(x => !j.Contains(x)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+      var joinerOnly = j.Where(x => !h.Contains(x)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+      if (hostOnly.Count == 0 && joinerOnly.Count == 0) return null;
+      var sb = new StringBuilder("Mod content differs (install the same mods and packs as the host).");
+      if (hostOnly.Count > 0) sb.Append(" Only the host has: ").Append(Few(hostOnly)).Append('.');
+      if (joinerOnly.Count > 0) sb.Append(" Only you have: ").Append(Few(joinerOnly)).Append('.');
+      return sb.ToString();
+    }
+
+    private static string Few(List<string> items) =>
+      string.Join(", ", items.Take(5)) + (items.Count > 5 ? $" and {items.Count - 5} more" : "");
+
+    /// <summary>Names come from other players: no control characters or rich-text tags, and a length cap.</summary>
+    public static string CleanName(string name)
+    {
+      var sb = new StringBuilder();
+      foreach (char c in name ?? "")
+        if (!char.IsControl(c) && c != '<' && c != '>' && sb.Length < MaxNameLength) sb.Append(c);
+      string s = sb.ToString().Trim();
+      return s.Length == 0 ? "Player" : s;
+    }
+  }
+}
