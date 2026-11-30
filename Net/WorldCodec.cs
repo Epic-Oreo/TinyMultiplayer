@@ -80,6 +80,8 @@ namespace TinyMultiplayer.Net
     public bool Night;
     /// <summary>The workers' task priority (TaskDragListHolder.idList): drag-list ids, first is done first.</summary>
     public List<int> TaskOrder = new List<int>();
+    /// <summary>Creatures caught for the journal (FoundCreatureData.ID), in the order they were found.</summary>
+    public List<int> Creatures = new List<int>();
     /// <summary>Item id → amount.</summary>
     public Dictionary<string, int> Inventory = new Dictionary<string, int>();
     /// <summary>Non-empty tiles only, by <see cref="TileKey"/>.</summary>
@@ -103,6 +105,8 @@ namespace TinyMultiplayer.Net
     public bool? Night;
     /// <summary>The whole task priority, when it changed.</summary>
     public List<int> TaskOrder;
+    /// <summary>The whole found-creature list, when it changed.</summary>
+    public List<int> Creatures;
     public Dictionary<string, int> Inventory;
     /// <summary>Changed tiles (an empty TileState clears the tile).</summary>
     public List<KeyValuePair<int, TileState>> Tiles = new List<KeyValuePair<int, TileState>>();
@@ -132,6 +136,8 @@ namespace TinyMultiplayer.Net
       if (Night.HasValue) w.Write(Night.Value);
       w.Write(TaskOrder != null);
       if (TaskOrder != null) { w.Write(TaskOrder.Count); foreach (int id in TaskOrder) w.Write(id); }
+      w.Write(Creatures != null);
+      if (Creatures != null) { w.Write(Creatures.Count); foreach (int id in Creatures) w.Write(id); }
       w.Write(Inventory != null);
       if (Inventory != null)
       {
@@ -173,6 +179,13 @@ namespace TinyMultiplayer.Net
       if (r.ReadBoolean())
       {
         int n = r.ReadInt32();
+        if (n < 0 || n > 10000) throw new InvalidDataException("bad creature count");
+        u.Creatures = new List<int>(n);
+        for (int i = 0; i < n; i++) u.Creatures.Add(r.ReadInt32());
+      }
+      if (r.ReadBoolean())
+      {
+        int n = r.ReadInt32();
         if (n < 0 || n > 100000) throw new InvalidDataException("bad inventory size");
         u.Inventory = new Dictionary<string, int>(n);
         for (int i = 0; i < n; i++) u.Inventory[r.ReadString()] = r.ReadInt32();
@@ -209,6 +222,7 @@ namespace TinyMultiplayer.Net
     private float? _dayTime;
     private bool? _night;
     private List<int> _taskOrder;
+    private List<int> _creatures;
 
     /// <summary>How far (fraction of a day) time of day may drift before it's sent again.</summary>
     public const float DayTimeStep = 0.005f;
@@ -224,6 +238,7 @@ namespace TinyMultiplayer.Net
       if (_weather != now.Weather) u.Weather = now.Weather;
       if (_night != now.Night) u.Night = now.Night;
       if (_taskOrder == null || !_taskOrder.SequenceEqual(now.TaskOrder)) u.TaskOrder = new List<int>(now.TaskOrder);
+      if (_creatures == null || !_creatures.SequenceEqual(now.Creatures)) u.Creatures = new List<int>(now.Creatures);
       if (!_dayTime.HasValue || DayDistance(_dayTime.Value, now.DayTime) >= DayTimeStep) u.DayTime = now.DayTime;
       if (_inventory == null || !SameInventory(_inventory, now.Inventory)) u.Inventory = new Dictionary<string, int>(now.Inventory);
       foreach (var kv in now.Tiles)
@@ -234,7 +249,7 @@ namespace TinyMultiplayer.Net
       Remember(now);
       // Remember only what went out, so a slowly moving time of day still gets sent once it adds up.
       if (u.DayTime.HasValue) _dayTime = now.DayTime;
-      return u.Gold.HasValue || u.TimeScale.HasValue || u.Milestones != null || u.Weather.HasValue || u.DayTime.HasValue || u.Night.HasValue || u.TaskOrder != null || u.Inventory != null || u.Tiles.Count > 0 || u.Unlocked.Count > 0 ? u : null;
+      return u.Gold.HasValue || u.TimeScale.HasValue || u.Milestones != null || u.Weather.HasValue || u.DayTime.HasValue || u.Night.HasValue || u.TaskOrder != null || u.Creatures != null || u.Inventory != null || u.Tiles.Count > 0 || u.Unlocked.Count > 0 ? u : null;
     }
 
     /// <summary>Everything, in parts: the client clears every tile the parts don't list when the last part arrives.</summary>
@@ -245,7 +260,7 @@ namespace TinyMultiplayer.Net
       for (int i = 0; i == 0 || i < tiles.Count; i += TilesPerPart)
       {
         var part = new WorldUpdate { Kind = WorldUpdate.FullPart };
-        if (i == 0) { part.Gold = now.Gold; part.TimeScale = now.TimeScale; part.Milestones = new List<string>(now.Milestones); part.Weather = now.Weather; part.DayTime = now.DayTime; part.Night = now.Night; part.TaskOrder = new List<int>(now.TaskOrder); part.Inventory = new Dictionary<string, int>(now.Inventory); part.Unlocked.AddRange(now.Unlocked); }
+        if (i == 0) { part.Gold = now.Gold; part.TimeScale = now.TimeScale; part.Milestones = new List<string>(now.Milestones); part.Weather = now.Weather; part.DayTime = now.DayTime; part.Night = now.Night; part.TaskOrder = new List<int>(now.TaskOrder); part.Creatures = new List<int>(now.Creatures); part.Inventory = new Dictionary<string, int>(now.Inventory); part.Unlocked.AddRange(now.Unlocked); }
         part.Tiles.AddRange(tiles.Skip(i).Take(TilesPerPart));
         parts.Add(part);
       }
@@ -263,6 +278,7 @@ namespace TinyMultiplayer.Net
       _weather = now.Weather;
       _night = now.Night;
       _taskOrder = new List<int>(now.TaskOrder);
+      _creatures = new List<int>(now.Creatures);
       _inventory = new Dictionary<string, int>(now.Inventory);
       _tiles.Clear();
       foreach (var kv in now.Tiles) _tiles[kv.Key] = kv.Value;
@@ -489,6 +505,10 @@ namespace TinyMultiplayer.Net
   {
     /// <summary>First byte of the message (WorldUpdate 0-2, GuyUpdate 3, ItemUpdate 4).</summary>
     public const byte Kind = 5;
+    /// <summary>The same format for the workers' details (name, jobs, levels, hat), keyed by index in Manager.littleGuys.</summary>
+    public const byte GuyDetailsKind = 10;
+    /// <summary>Kind or GuyDetailsKind.</summary>
+    public byte Type = Kind;
 
     public List<KeyValuePair<int, Dictionary<string, string>>> Buildings = new List<KeyValuePair<int, Dictionary<string, string>>>();
 
@@ -496,7 +516,7 @@ namespace TinyMultiplayer.Net
     {
       var ms = new MemoryStream();
       var w = new BinaryWriter(ms);
-      w.Write(Kind);
+      w.Write(Type);
       w.Write(Buildings.Count);
       foreach (var b in Buildings)
       {
@@ -511,8 +531,9 @@ namespace TinyMultiplayer.Net
     public static BuildingUpdate Decode(byte[] data)
     {
       var r = new BinaryReader(new MemoryStream(data));
-      if (r.ReadByte() != Kind) throw new InvalidDataException("not a building update");
-      var u = new BuildingUpdate();
+      byte type = r.ReadByte();
+      if (type != Kind && type != GuyDetailsKind) throw new InvalidDataException("not a building update");
+      var u = new BuildingUpdate { Type = type };
       int count = r.ReadInt32();
       if (count < 0 || count > 100000) throw new InvalidDataException("bad building count");
       for (int i = 0; i < count; i++)
@@ -532,13 +553,16 @@ namespace TinyMultiplayer.Net
   public sealed class BuildingBaseline
   {
     private readonly Dictionary<int, Dictionary<string, string>> _sent = new Dictionary<int, Dictionary<string, string>>();
+    private readonly byte _type;
+
+    public BuildingBaseline(byte type = BuildingUpdate.Kind) { _type = type; }
 
     /// <summary>The next Diff sends every field of every building.</summary>
     public void Forget() => _sent.Clear();
 
     public BuildingUpdate Diff(Dictionary<int, Dictionary<string, string>> now)
     {
-      var u = new BuildingUpdate();
+      var u = new BuildingUpdate { Type = _type };
       foreach (var b in now)
       {
         if (!_sent.TryGetValue(b.Key, out var was)) _sent[b.Key] = was = new Dictionary<string, string>();
@@ -553,6 +577,34 @@ namespace TinyMultiplayer.Net
       }
       foreach (int gone in _sent.Keys.Where(k => !now.ContainsKey(k)).ToList()) _sent.Remove(gone);
       return u.Buildings.Count > 0 ? u : null;
+    }
+  }
+
+  /// <summary>Host → one joiner: a game error popup their action caused on the host (a translation key such as "error.nomoney0").</summary>
+  public sealed class Notice
+  {
+    public const byte Kind = 9;
+    public const int MaxKey = 64;
+    public string Key;
+
+    public byte[] Encode()
+    {
+      var ms = new MemoryStream();
+      var w = new BinaryWriter(ms);
+      w.Write(Kind);
+      w.Write(Key ?? "");
+      return ms.ToArray();
+    }
+
+    /// <summary>Only "error." keys of letters, digits and dots: the joiner shows whatever key it gets.</summary>
+    public static Notice Decode(byte[] data)
+    {
+      var r = new BinaryReader(new MemoryStream(data));
+      if (r.ReadByte() != Kind) throw new InvalidDataException("not a notice");
+      string key = r.ReadString();
+      if (key.Length > MaxKey || !key.StartsWith("error.") || key.Any(c => !(char.IsLetterOrDigit(c) || c == '.')))
+        throw new InvalidDataException("bad notice key");
+      return new Notice { Key = key };
     }
   }
 }

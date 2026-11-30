@@ -102,6 +102,7 @@
     <Compile Include="BuildingFields.cs" />
     <Compile Include="ActionSync.cs" />
     <Compile Include="BuildingMenus.cs" />
+    <Compile Include="SpecialBuildings.cs" />
     <Compile Include="Net\ActionCodec.cs" />
     <Compile Include="Net\FarmLifeCodec.cs" />
     <Compile Include="FishingSync.cs" />

@@ -50,6 +50,8 @@ namespace TinyMultiplayer.Net
     RenameAnimal = 20,
     /// <summary>Place an egg taken from a delivery: X = the host's delivery id, (X2, Y2) = where, in 1/100 tiles.</summary>
     PlaceEgg = 21,
+    /// <summary>The joiner caught a creature new to the journal: X = FoundCreatureData.ID.</summary>
+    CreatureFound = 22,
   }
 
   public struct PlayerAction
@@ -90,7 +92,7 @@ namespace TinyMultiplayer.Net
       for (int i = 0; i < count; i++)
       {
         var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean() };
-        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.PlaceEgg) throw new InvalidDataException("unknown action " + (byte)a.Kind);
+        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.CreatureFound) throw new InvalidDataException("unknown action " + (byte)a.Kind);
         bool area = a.Kind == ActionKind.AreaPlant || a.Kind == ActionKind.Mark;
         if (area && (Math.Abs((long)a.X2 - a.X) >= MaxRectSide || Math.Abs((long)a.Y2 - a.Y) >= MaxRectSide)) throw new InvalidDataException("area too big");
         if (a.Item.Length > 200) throw new InvalidDataException("item id too long");

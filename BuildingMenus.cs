@@ -69,6 +69,7 @@ namespace TinyMultiplayer
         }
       }
       yield return AccessTools.Method(typeof(AutoSeeder), nameof(AutoSeeder.PauseAutoSeeder));
+      foreach (var mi in SpecialBuildings.MenuButtons()) if (mi != null) yield return mi;
     }
 
     // ================================ client ================================
@@ -85,6 +86,7 @@ namespace TinyMultiplayer
         Vector3 p = b.transform.position;
         var a = new PlayerAction { Kind = ActionKind.BuildingMenu, X = Mathf.FloorToInt(p.x), Y = Mathf.FloorToInt(p.y), Item = b.GetType().Name };
         if (b is AutoSeeder seeder) a.Flag = seeder.paused;
+        else if (SpecialBuildings.Describe(b, ref a)) { }
         else if (Menus.TryGetValue(a.Item, out Menu menu))
         {
           a.X2 = (int)menu.Recipe.GetValue(b);
@@ -125,6 +127,7 @@ namespace TinyMultiplayer
         if (seeder != null && seeder.paused != a.Flag) seeder.PauseAutoSeeder();
         return;
       }
+      if (SpecialBuildings.Apply(building, a)) return;
       if (!Menus.TryGetValue(a.Item, out Menu menu)) return;
       var b = building.GetComponent(menu.Type) as MonoBehaviour;
       if (b == null) return;
@@ -283,11 +286,16 @@ namespace TinyMultiplayer
   {
     private static IEnumerable<MethodBase> TargetMethods() => BuildingMenus.HookedMethods();
 
+    private static readonly AccessTools.FieldRef<Manager, MonoBehaviour> OpenBuilding = AccessTools.FieldRefAccess<Manager, MonoBehaviour>("productionBuildingOpen");
+
     private static void Postfix(MonoBehaviour __instance)
     {
-      // The game calls these itself too (a building's Start, loading a save): only a click on the menu counts.
-      // shortcut: mouse only, menus driven by keyboard or controller aren't sent; check EventSystem if that matters.
-      if (FarmTransfer.PlayingCopy && (Input.GetMouseButton(0) || Input.GetMouseButtonUp(0))) BuildingMenus.MarkDirty(__instance);
+      // The game calls these itself too (a building's Start, loading a save): only a press counts, with the
+      // mouse or while this building's menu is open (keyboard and controller go through the open menu).
+      if (!FarmTransfer.PlayingCopy || BuildingFields.Refreshing) return;
+      var m = Manager.instance;
+      bool menuOpen = m != null && m.productionBuildingMenuOpen && OpenBuilding(m) == __instance;
+      if (menuOpen || Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)) BuildingMenus.MarkDirty(__instance);
     }
   }
 }

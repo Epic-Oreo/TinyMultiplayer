@@ -29,6 +29,8 @@ namespace TinyMultiplayer
       // Animal.FixedUpdate (hunger, producing, sounds): AnimalHooks.FixedUpdate keeps only the sounds on copies.
       (typeof(HatchingScript), "Update"), // eggs hatch on the host; the animal comes with the animal sync
       (typeof(Manager), "CompleteProgressReward"), // the host completes milestones (shared inventory); WorldSync mirrors them
+      (typeof(Beehive), "CheckForHoneyProduction"), // honey starts on the host; SpecialBuildings shows its frames
+      (typeof(Honey), nameof(Honey.StartHoney)),     // the frames' fill (and the finished honey) come from the host
     };
 
     private static IEnumerable<MethodBase> TargetMethods()

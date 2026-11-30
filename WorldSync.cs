@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -46,6 +47,7 @@ namespace TinyMultiplayer
     private static readonly GuyBaseline Guys = new GuyBaseline();
     private static readonly ItemBaseline Items = new ItemBaseline();
     private static readonly BuildingBaseline Buildings = new BuildingBaseline();
+    private static readonly BuildingBaseline GuyDetails = new BuildingBaseline(BuildingUpdate.GuyDetailsKind);
     private static float _nextBuildingTick;
     /// <summary>Client: the host's game speed, held every frame (the copy's own speed button is locked).</summary>
     private static float? _hostTimeScale;
@@ -86,6 +88,7 @@ namespace TinyMultiplayer
       Guys.Forget();
       Items.Forget();
       Buildings.Forget();
+      GuyDetails.Forget();
       _nextBuildingTick = 0f;
       _hostTimeScale = null;
       GuyTargets.Clear();
@@ -122,6 +125,8 @@ namespace TinyMultiplayer
         _nextBuildingTick = now + BuildingTickSeconds;
         var contents = Buildings.Diff(ReadBuildings(Manager.instance));
         if (contents != null) session.BroadcastWorld(contents.Encode());
+        var details = GuyDetails.Diff(ReadGuyDetails(Manager.instance)); // after the worker tick that made them: TCP keeps the order
+        if (details != null) session.BroadcastWorld(details.Encode());
       }
       if (now < _nextTick) return;
       _nextTick = now + TickSeconds;
@@ -132,6 +137,7 @@ namespace TinyMultiplayer
         Guys.Forget();
         Items.Forget();
         Buildings.Forget();
+        GuyDetails.Forget();
         FishingSync.Forget();
         AnimalSync.Forget();
         foreach (var part in _baseline.Full(Read())) session.BroadcastWorld(part.Encode());
@@ -151,6 +157,7 @@ namespace TinyMultiplayer
       Guys.Forget(); // the next worker tick sends them all, and every item; the next building tick every building
       Items.Forget();
       Buildings.Forget();
+      GuyDetails.Forget();
       FishingSync.Forget(); // and the next ticks the fishing state, every animal and the deliveries
       AnimalSync.Forget();
       _nextBuildingTick = 0f;
@@ -165,6 +172,8 @@ namespace TinyMultiplayer
       var m = Manager.instance;
       var state = new WorldState { Gold = m.GoldCurrency, TimeScale = Time.timeScale, Weather = (int)Manager.currentWeather };
       state.Milestones.AddRange(m.progressDatasFinished);
+      var creatures = CreatureSearchManager.instance;
+      if (creatures != null) state.Creatures.AddRange(creatures.allFoundCreatures.Where(c => c != null).Select(c => c.ID));
       if (m.taskListHolder != null && m.taskListHolder.idList != null) state.TaskOrder.AddRange(m.taskListHolder.idList);
       var dayNight = DayNightHandler.instance;
       if (dayNight != null)
@@ -331,6 +340,12 @@ namespace TinyMultiplayer
         catch (Exception e) { WarnOnce("guys" + e.GetType().Name, "Couldn't apply a worker update: " + Commands.Describe(e)); }
         return;
       }
+      if (data.Length > 0 && data[0] == BuildingUpdate.GuyDetailsKind)
+      {
+        try { ApplyGuyDetails(m, BuildingUpdate.Decode(data)); }
+        catch (Exception e) { WarnOnce("guy details" + e.GetType().Name, "Couldn't apply workers' details: " + Commands.Describe(e)); }
+        return;
+      }
       if (data.Length > 0 && data[0] == BuildingUpdate.Kind)
       {
         try { ApplyBuildings(m, BuildingUpdate.Decode(data)); }
@@ -355,6 +370,12 @@ namespace TinyMultiplayer
         catch (Exception e) { WarnOnce("deliveries" + e.GetType().Name, "Couldn't apply an animal delivery update: " + Commands.Describe(e)); }
         return;
       }
+      if (data.Length > 0 && data[0] == Notice.Kind)
+      {
+        try { JoinerPopups.Show(data); }
+        catch (Exception e) { WarnOnce("notice" + e.GetType().Name, "Couldn't show a message from the host: " + Commands.Describe(e)); }
+        return;
+      }
       if (data.Length > 0 && data[0] == ItemUpdate.Kind)
       {
         try { ApplyItems(m, ItemUpdate.Decode(data)); }
@@ -368,6 +389,7 @@ namespace TinyMultiplayer
       if (u.Gold.HasValue) _hostGold = u.Gold;
       if (u.TimeScale.HasValue) _hostTimeScale = Mathf.Clamp(u.TimeScale.Value, 0f, 100f);
       if (u.Milestones != null) Guard("milestones", () => ApplyMilestones(m, u.Milestones));
+      if (u.Creatures != null) Guard("creatures", () => AddCreatures(u.Creatures));
       if (u.TaskOrder != null) Guard("task order", () => TaskOrderSync.FromHost(m, u.TaskOrder));
       if (u.Weather.HasValue && (int)Manager.currentWeather != u.Weather.Value) Guard("weather", () =>
       {
@@ -400,6 +422,25 @@ namespace TinyMultiplayer
     /// (shop items and buildings, cosmetics, animals), as TinyUtility's UnlockMilestones does, minus
     /// handing in the items and the rewards (the inventory sync brings both).
     /// </summary>
+    private static List<FoundCreatureData> _allCreatures;
+
+    /// <summary>
+    /// Creatures for the journal: ones the host (or a joiner, through the host) has caught are added here.
+    /// Host and joiner: never removed, so a joiner's own catch on its way to the host stays.
+    /// </summary>
+    internal static void AddCreatures(IEnumerable<int> ids)
+    {
+      var creatures = CreatureSearchManager.instance;
+      if (creatures == null) return;
+      if (_allCreatures == null) _allCreatures = Resources.LoadAll<FoundCreatureData>("Creatures").ToList(); // as SaveManager.Load finds them
+      foreach (int id in ids)
+      {
+        if (creatures.allFoundCreatures.Any(c => c != null && c.ID == id)) continue;
+        var found = _allCreatures.FirstOrDefault(c => c != null && c.ID == id);
+        if (found != null) creatures.allFoundCreatures.Add(found);
+      }
+    }
+
     private static void ApplyMilestones(Manager m, List<string> finished)
     {
       var done = new HashSet<string>(m.progressDatasFinished);
@@ -562,7 +603,7 @@ namespace TinyMultiplayer
 
     /// <summary>
     /// A worker the host has and this copy doesn't (bought after joining): made as the person creator
-    /// does (TinyUtility's SpawnLittleGuys), minus the name and job toggles, which a copy doesn't use.
+    /// does (TinyUtility's SpawnLittleGuys). Its name, jobs, levels and hat follow with the worker details.
     /// </summary>
     private static bool SpawnGuy(Manager m, GuyType type)
     {
@@ -575,6 +616,63 @@ namespace TinyMultiplayer
       guy.SetLittleGuyType(type, SaveManager.instance?.allLittleGuyTypes?.FirstOrDefault(t => t != null && t.littleGuyType == type));
       m.AddLittleGuySlot(guy, m.littleGuys.Count - 1);
       return true;
+    }
+
+    // ---------------- workers' details: what the worker menu shows and the save keeps ----------------
+
+    private static readonly string[] Jobs = { "C", "H", "P", "W", "F" };
+
+    private static Dictionary<int, Dictionary<string, string>> ReadGuyDetails(Manager m)
+    {
+      var now = new Dictionary<int, Dictionary<string, string>>();
+      for (int i = 0; i < m.littleGuys.Count; i++)
+      {
+        var g = m.littleGuys[i];
+        if (g == null) continue;
+        bool[] jobs = { g.focus_Carry, g.focus_Harvest, g.focus_Plant, g.focus_Water, g.enable_Fishing };
+        now[i] = new Dictionary<string, string>
+        {
+          ["name"] = g.playerSetName ?? "",
+          ["jobs"] = string.Concat(jobs.Select((on, j) => on ? Jobs[j] : "")),
+          ["hat"] = g.equippedHat && g.CosmeticHat != null ? g.CosmeticHat.idNum.ToString(CultureInfo.InvariantCulture) : "-1",
+          ["levels"] = string.Join(",", new[] { g.levelup_CurrentLevel, g.levelup_UsedLevels, g.levelup_SpeedUpgradeLevel, g.levelup_CarryUpgradeLevel, g.currentFishingLevel }
+            .Select(n => n.ToString(CultureInfo.InvariantCulture))),
+        };
+      }
+      return now;
+    }
+
+    private static List<CosmeticData> _cosmetics;
+
+    private static void ApplyGuyDetails(Manager m, BuildingUpdate u)
+    {
+      foreach (var entry in u.Buildings)
+      {
+        if (entry.Key < 0 || entry.Key >= m.littleGuys.Count || m.littleGuys[entry.Key] == null) continue; // spawned by the worker update before this
+        var g = m.littleGuys[entry.Key];
+        var d = entry.Value;
+        if (d.TryGetValue("name", out string name) && name.Length > 0) g.playerSetName = name;
+        if (d.TryGetValue("jobs", out string jobs))
+        {
+          g.focus_Carry = jobs.Contains("C"); g.focus_Harvest = jobs.Contains("H"); g.focus_Plant = jobs.Contains("P");
+          g.focus_Water = jobs.Contains("W"); g.enable_Fishing = jobs.Contains("F");
+        }
+        if (d.TryGetValue("hat", out string hat) && int.TryParse(hat, NumberStyles.Integer, CultureInfo.InvariantCulture, out int hatId))
+        {
+          if (_cosmetics == null) _cosmetics = Resources.LoadAll<CosmeticData>("Cosmetics").ToList(); // as SaveManager.Load finds hats
+          CosmeticData want = hatId < 0 ? null : _cosmetics.FirstOrDefault(c => c != null && c.idNum == hatId);
+          if (g.CosmeticHat != want) g.CosmeticHat = want; // its setter shows or hides the hat
+        }
+        if (d.TryGetValue("levels", out string levels))
+        {
+          int[] n = levels.Split(',').Select(s => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : -1).ToArray();
+          if (n.Length == 5 && n.All(v => v >= 0))
+          {
+            g.levelup_CurrentLevel = n[0]; g.levelup_UsedLevels = n[1]; g.levelup_SpeedUpgradeLevel = n[2]; g.levelup_CarryUpgradeLevel = n[3]; g.currentFishingLevel = n[4];
+            g.WalkSpeedBaseCheck();
+          }
+        }
+      }
     }
 
     private static void ApplyInventory(Manager m, Dictionary<string, int> want)

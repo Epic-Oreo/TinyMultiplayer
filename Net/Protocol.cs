@@ -10,7 +10,7 @@ namespace TinyMultiplayer.Net
   public enum Msg : byte
   {
     /// <summary>client → host: ushort protocol version, then string mod version, string name, string game version,
-    /// ushort count + that many content ids (sorted)</summary>
+    /// ushort count + that many content ids (sorted), string password ("" for none)</summary>
     Hello = 1,
     /// <summary>host → client: byte your player id</summary>
     Welcome = 2,
@@ -33,18 +33,23 @@ namespace TinyMultiplayer.Net
     World = 11,
     /// <summary>client → host: a batch of player actions (ActionCodec), sent only by a client that is Ready</summary>
     Action = 12,
+    /// <summary>client → host: string text. host → all: byte player id, string text (the sender gets its own back).</summary>
+    Chat = 13,
   }
 
   /// <summary>Wire format and limits. No Unity or MelonLoader here, so Tools/MpCli.cs can use it under plain mono.</summary>
   public static class Protocol
   {
     /// <summary>Bump on any change to the messages. Host and client must match.</summary>
-    public const ushort Version = 14;
+    public const ushort Version = 17;
     public const int DefaultPort = 7777;
     /// <summary>Largest frame either side accepts (the step 2 save snapshot is sent in 256 KB chunks).</summary>
     public const int MaxFrame = 1 << 20;
     public const int MaxClients = 3;
     public const int MaxNameLength = 24;
+    public const int MaxChatLength = 200;
+    /// <summary>Seconds a client must wait between chat lines (the host drops faster ones).</summary>
+    public const double ChatInterval = 0.25;
     /// <summary>Seconds a new connection gets to send Hello.</summary>
     public const double HandshakeTimeout = 10;
     /// <summary>Seconds without any message before a peer counts as gone.</summary>
@@ -81,14 +86,24 @@ namespace TinyMultiplayer.Net
 
     internal static int ReadInt(byte[] b) => b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24;
 
-    /// <summary>"1.2.3.4", "1.2.3.4:7777" or "host.name:7777". IPv4 and host names only.</summary>
+    /// <summary>"1.2.3.4", "1.2.3.4:7777", "host.name:7777", IPv6 as "::1" (no port) or "[::1]:7777".</summary>
     public static bool TryParseAddress(string text, out string host, out int port)
     {
       host = text?.Trim();
       port = DefaultPort;
       if (string.IsNullOrEmpty(host)) return false;
+      if (host.StartsWith("["))
+      {
+        int close = host.IndexOf(']');
+        if (close < 2) return false;
+        string rest = host.Substring(close + 1);
+        host = host.Substring(1, close - 1);
+        if (rest.Length == 0) return true;
+        return rest[0] == ':' && int.TryParse(rest.Substring(1), out port) && port >= 1 && port <= 65535;
+      }
       int colon = host.LastIndexOf(':');
       if (colon < 0) return true;
+      if (host.IndexOf(':') != colon) return true; // several colons: a bare IPv6 address, no port
       if (!int.TryParse(host.Substring(colon + 1), out port) || port < 1 || port > 65535) return false;
       host = host.Substring(0, colon);
       return host.Length > 0;
@@ -117,11 +132,19 @@ namespace TinyMultiplayer.Net
     /// <summary>Names come from other players: no control characters or rich-text tags, and a length cap.</summary>
     public static string CleanName(string name)
     {
-      var sb = new StringBuilder();
-      foreach (char c in name ?? "")
-        if (!char.IsControl(c) && c != '<' && c != '>' && sb.Length < MaxNameLength) sb.Append(c);
-      string s = sb.ToString().Trim();
+      string s = Clean(name, MaxNameLength);
       return s.Length == 0 ? "Player" : s;
+    }
+
+    /// <summary>Chat lines get the same treatment as names, with a longer cap. "" means don't send it.</summary>
+    public static string CleanChat(string text) => Clean(text, MaxChatLength);
+
+    private static string Clean(string text, int max)
+    {
+      var sb = new StringBuilder();
+      foreach (char c in text ?? "")
+        if (!char.IsControl(c) && c != '<' && c != '>' && sb.Length < max) sb.Append(c);
+      return sb.ToString().Trim();
     }
   }
 }

@@ -63,9 +63,50 @@ namespace TinyMultiplayer
       }
     }
 
+    private struct ChatLine { public string Text; public Color Color; public float At; }
+    private static readonly List<ChatLine> ChatLines = new List<ChatLine>();
+    private static GUIStyle _chatStyle;
+    private const int ChatShown = 6;
+    private const float ChatSeconds = 12f;
+
+    public static void AddChat(byte id, string name, string text) => AddLine(id, $"{name}: {text}");
+
+    /// <summary>A line in the chat box without a "name:" prefix, e.g. "Alex joined.", in the player's colour.</summary>
+    public static void AddLine(byte id, string text)
+    {
+      ChatLines.Add(new ChatLine { Text = text, Color = ColorOf(id), At = Time.unscaledTime });
+      if (ChatLines.Count > ChatShown) ChatLines.RemoveAt(0);
+    }
+
+    /// <summary>Recent chat, bottom left, fading out (unscaled time: the game speed goes up to 8x).</summary>
+    private static void DrawChat()
+    {
+      if (ChatLines.Count == 0) return;
+      if (_chatStyle == null) _chatStyle = new GUIStyle(GUI.skin.label) { fontSize = 16, wordWrap = true, richText = false };
+      float width = Mathf.Min(520f, Screen.width * 0.4f), y = Screen.height * 0.75f;
+      Color old = GUI.color;
+      for (int i = ChatLines.Count - 1; i >= 0; i--)
+      {
+        var line = ChatLines[i];
+        float alpha = Mathf.Clamp01(ChatSeconds - (Time.unscaledTime - line.At));
+        if (alpha <= 0f) continue;
+        var content = new GUIContent(line.Text);
+        float h = _chatStyle.CalcHeight(content, width);
+        y -= h;
+        var rect = new Rect(16f, y, width, h);
+        _chatStyle.normal.textColor = Color.white;
+        GUI.color = new Color(0f, 0f, 0f, 0.7f * alpha);
+        GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), content, _chatStyle); // shadow
+        GUI.color = new Color(line.Color.r, line.Color.g, line.Color.b, alpha);
+        GUI.Label(rect, content, _chatStyle);
+      }
+      GUI.color = old;
+    }
+
     private static void DrawAll()
     {
       var session = TinyMultiplayerMod.Session;
+      if (session.State == SessionState.Offline) ChatLines.Clear(); else DrawChat();
       Camera cam = Manager.mainCamera;
       if (session.State == SessionState.Offline || cam == null || Manager.instance == null || !FarmTransfer.InFarm) { Shown.Clear(); return; }
 
@@ -84,7 +125,7 @@ namespace TinyMultiplayer
       foreach (byte gone in Shown.Keys.Where(id => !session.Cursors.ContainsKey(id)).ToList()) Shown.Remove(gone);
     }
 
-    private static string NameOf(Session session, byte id)
+    public static string NameOf(Session session, byte id)
     {
       foreach (var p in session.Players) if (p.Id == id) return p.Name;
       return "Player " + id;

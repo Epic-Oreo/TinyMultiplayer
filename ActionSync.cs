@@ -69,14 +69,19 @@ namespace TinyMultiplayer
       foreach (var a in actions)
       {
         if (!Limit.Allow(player, now)) { WarnOnce("rate" + player, $"Player {player} is acting faster than allowed; extra actions are dropped."); continue; }
+        ActingFor = player;
         try { Run(m, a, player); }
         catch (Exception e)
         {
           Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
           WarnOnce("run" + a.Kind + inner.GetType().Name, $"A joiner's {a.Kind} failed on the host: {Commands.Describe(inner)}");
         }
+        finally { ActingFor = 0; }
       }
     }
+
+    /// <summary>The player whose action the host is running (0: none, the host's own play). Player ids start at 1.</summary>
+    internal static byte ActingFor;
 
     private static void Run(Manager m, PlayerAction a, byte player)
     {
@@ -101,6 +106,7 @@ namespace TinyMultiplayer
           if (ht != null) BeehiveButtons.Apply(m, ht, a);
           break;
         case ActionKind.FishCatch: FishingSync.Catch(m, player, a); break;
+        case ActionKind.CreatureFound: WorldSync.AddCreatures(new[] { a.X }); break; // silently: the catch popup played on the joiner's screen
         case ActionKind.FishSell: FishingSync.Sell(m, a); break;
         case ActionKind.FishUpgrade: FishingSync.Upgrade(m, a); break;
         case ActionKind.BuyAnimal: AnimalSync.Buy(m, a); break;
@@ -432,6 +438,29 @@ namespace TinyMultiplayer
       ActionSync.Queue(new PlayerAction { Kind = ActionKind.Harvest, X = tilePos.x, Y = tilePos.y, Flag = tile != null && tile.isMarkedForHarvest });
       __result = false;
       return false;
+    }
+  }
+
+  /// <summary>
+  /// Host: an error popup (not enough money, can't place…) raised while running a joiner's action goes
+  /// to that joiner instead of the host's screen. Item popups (item == null is the game's error form) stay.
+  /// </summary>
+  [HarmonyPatch(typeof(PopupController), nameof(PopupController.RecieveItem))]
+  internal static class JoinerPopups
+  {
+    private static bool Prefix(Item item, string messageText)
+    {
+      if (ActionSync.ActingFor == 0 || item != null || string.IsNullOrEmpty(messageText)) return true;
+      var session = TinyMultiplayerMod.Session;
+      if (session != null && session.State == SessionState.Hosting) session.SendWorld(ActionSync.ActingFor, new Notice { Key = messageText }.Encode());
+      return false;
+    }
+
+    /// <summary>Joiner: shows a notice from the host as the game's own popup.</summary>
+    public static void Show(byte[] data)
+    {
+      var popups = PopupController.instance;
+      if (popups != null) popups.RecieveItem(null, 0, Notice.Decode(data).Key);
     }
   }
 }

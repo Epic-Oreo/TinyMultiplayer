@@ -4,20 +4,20 @@ using TinyMultiplayer.Net;
 
 namespace TinyMultiplayer
 {
-  /// <summary>Console commands: /host, /join, /mp.</summary>
+  /// <summary>Console commands: /host, /join, /say, /mp.</summary>
   public static class MpCommands
   {
     public static void RegisterAll()
     {
       Commands.Register(new Commands.Command
       {
-        Name = "host", Usage = "[port]",
-        Description = $"Hosts a multiplayer game (port {Protocol.DefaultPort} unless given).",
+        Name = "host", Usage = "[port] [password]",
+        Description = $"Hosts a multiplayer game (port {Protocol.DefaultPort} unless given). With a password, joiners must give it.",
         Run = ctx =>
         {
           int port = Protocol.DefaultPort;
-          if (ctx.Arg(0) != null && !int.TryParse(ctx.Arg(0), out port)) { ctx.Error("Usage: /host [port]"); return; }
-          string error = TinyMultiplayerMod.Host(port);
+          if (ctx.Arg(0) != null && !int.TryParse(ctx.Arg(0), out port)) { ctx.Error("Usage: /host [port] [password]"); return; }
+          string error = TinyMultiplayerMod.Host(port, ctx.Arg(1));
           if (error != null) ctx.Error(error);
           else ctx.Reply($"Hosting. Friends join with /join {TinyMultiplayerMod.HostAddressText}");
         }
@@ -25,13 +25,26 @@ namespace TinyMultiplayer
 
       Commands.Register(new Commands.Command
       {
-        Name = "join", Usage = "<ip[:port]>",
+        Name = "join", Usage = "<ip[:port]> [password]",
         Description = "Joins a multiplayer game.",
         Run = ctx =>
         {
-          if (ctx.Arg(0) == null) { ctx.Error("Usage: /join <ip[:port]>"); return; }
-          string error = TinyMultiplayerMod.Join(ctx.Arg(0));
+          if (ctx.Arg(0) == null) { ctx.Error("Usage: /join <ip[:port]> [password]"); return; }
+          string error = TinyMultiplayerMod.Join(ctx.Arg(0), ctx.Arg(1));
           if (error != null) ctx.Error(error);
+        }
+      });
+
+      Commands.Register(new Commands.Command
+      {
+        Name = "say", Aliases = new[] { "chat" }, Usage = "<text>",
+        Description = "Says something to everyone in the multiplayer game.",
+        Run = ctx =>
+        {
+          var s = TinyMultiplayerMod.Session;
+          if (s.State != SessionState.Hosting && s.State != SessionState.Connected) { ctx.Error("Not in a game."); return; }
+          if (string.IsNullOrWhiteSpace(ctx.Rest)) { ctx.Error("Usage: /say <text>"); return; }
+          s.SendChat(ctx.Rest);
         }
       });
 

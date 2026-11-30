@@ -12,6 +12,9 @@ namespace TinyMultiplayer.Net
 {
   public enum SessionState { Offline, Hosting, Connecting, Connected }
 
+  /// <summary>How the last session ended: we stopped it, the host refused us (or stopped the game), or the connection was lost or never made.</summary>
+  public enum SessionEnd { None, Stopped, Refused, Lost }
+
   /// <summary>A player's mouse, in farm world coordinates.</summary>
   public struct CursorPos
   {
@@ -28,7 +31,7 @@ namespace TinyMultiplayer.Net
     internal bool Welcomed;
     /// <summary>Host side: the client has loaded the farm and gets World messages.</summary>
     public bool Ready;
-    internal double OpenedAt, LastHeard;
+    internal double OpenedAt, LastHeard, NextChatAt;
   }
 
   /// <summary>
@@ -57,6 +60,7 @@ namespace TinyMultiplayer.Net
     private string _joinError;
 
     public SessionState State { get; private set; }
+    public SessionEnd LastEnd { get; private set; }
     public string LocalName { get; private set; } = "Player";
     public byte LocalId { get; private set; }
     /// <summary>Port being hosted on (the real one when hosting on port 0).</summary>
@@ -89,6 +93,27 @@ namespace TinyMultiplayer.Net
     public string GameVersion = "";
     /// <summary>Content ids (e.g. "item:Pack_Id", "plant:Pack_Name"); order doesn't matter.</summary>
     public List<string> ContentIds = new List<string>();
+    /// <summary>Host: joiners must send this ("" lets anyone in). Client: sent in Hello. Plain text on the wire: it keeps strangers out, it isn't encryption.</summary>
+    public string Password = "";
+
+    /// <summary>A chat line from a player (the host is 0), the local player's own included, already cleaned.</summary>
+    public Action<byte, string> ChatReceived;
+
+    /// <summary>Sends a chat line to everyone. The host shows it at once; a client sees it when the host echoes it.</summary>
+    public void SendChat(string text)
+    {
+      text = Protocol.CleanChat(text);
+      if (text.Length == 0) return;
+      if (State == SessionState.Hosting) BroadcastChat(0, text);
+      else if (State == SessionState.Connected) _host.Send(Protocol.Frame(Msg.Chat, w => w.Write(text)));
+    }
+
+    private void BroadcastChat(byte id, string text)
+    {
+      var frame = Protocol.Frame(Msg.Chat, w => { w.Write(id); w.Write(text); });
+      foreach (var c in _clients) if (c.Welcomed) c.Conn.Send(frame);
+      ChatReceived?.Invoke(id, text);
+    }
 
     /// <summary>Host: the save file to send a joiner. Throw InvalidOperationException with a reason the joiner can read to refuse. Null: send nothing.</summary>
     public Func<byte[]> MakeSnapshot;
@@ -149,8 +174,14 @@ namespace TinyMultiplayer.Net
     {
       if (State != SessionState.Offline) throw new InvalidOperationException("Already in a session: stop it first.");
       LocalName = Protocol.CleanName(name);
-      _listener = new TcpListener(IPAddress.Any, port);
-      _listener.Start();
+      _listener = new TcpListener(IPAddress.IPv6Any, port);
+      try { _listener.Server.DualMode = true; _listener.Start(); } // IPv6 and IPv4 joiners on one socket
+      catch (Exception e) when (e is SocketException || e is NotSupportedException)
+      {
+        _listener.Stop();
+        _listener = new TcpListener(IPAddress.Any, port); // no IPv6 here (e.g. under some Wine setups): IPv4 only
+        _listener.Start();
+      }
       Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
       var listener = _listener;
       new Thread(() =>
@@ -172,7 +203,7 @@ namespace TinyMultiplayer.Net
     {
       if (State != SessionState.Offline) throw new InvalidOperationException("Already in a session: stop it first.");
       LocalName = Protocol.CleanName(name);
-      Target = $"{host}:{port}";
+      Target = host.Contains(":") ? $"[{host}]:{port}" : $"{host}:{port}";
       State = SessionState.Connecting;
       _cursorDirty = true;
       _snapshot = null;
@@ -184,14 +215,24 @@ namespace TinyMultiplayer.Net
       _joinError = null;
       new Thread(() =>
       {
-        var tcp = new TcpClient();
+        TcpClient tcp = null;
         string error = null;
-        try { tcp.Connect(host, port); }
-        catch (Exception e) { error = e.Message; tcp.Close(); }
+        try
+        {
+          // Each address with a socket of its family (a plain TcpClient is IPv4 only).
+          foreach (var address in Dns.GetHostAddresses(host))
+          {
+            var attemptTcp = new TcpClient(address.AddressFamily);
+            try { attemptTcp.Connect(address, port); tcp = attemptTcp; error = null; break; }
+            catch (Exception e) { error = e.Message; attemptTcp.Close(); }
+          }
+          if (tcp == null && error == null) error = "no address for " + host;
+        }
+        catch (Exception e) { error = e.Message; }
         lock (attempt)
         {
-          if (!ReferenceEquals(Volatile.Read(ref _joinAttempt), attempt)) { tcp.Close(); return; } // cancelled
-          if (error != null) _joinError = error; else _joined = tcp;
+          if (!ReferenceEquals(Volatile.Read(ref _joinAttempt), attempt)) { tcp?.Close(); return; } // cancelled
+          if (tcp == null) _joinError = error; else _joined = tcp;
         }
       }) { IsBackground = true, Name = "TinyMultiplayer connect" }.Start();
       Log($"Connecting to {Target}...", false);
@@ -199,6 +240,7 @@ namespace TinyMultiplayer.Net
 
     public void Stop(string reason = "stopped")
     {
+      if (State != SessionState.Offline) LastEnd = SessionEnd.Stopped;
       switch (State)
       {
         case SessionState.Hosting:
@@ -324,6 +366,13 @@ namespace TinyMultiplayer.Net
         if (idCount > Protocol.MaxContentIds) { c.Conn.Abort("too many content ids"); return; }
         var ids = new List<string>(idCount);
         for (int i = 0; i < idCount; i++) ids.Add(r.ReadString());
+        string password = r.ReadString();
+        // Before anything that tells a stranger about this game.
+        if (password != (Password ?? ""))
+        {
+          Refuse(c.Conn, password.Length == 0 ? "This game needs a password." : "Wrong password.");
+          return;
+        }
         if (gameVersion != GameVersion)
         {
           Refuse(c.Conn, $"Different game versions: the host has Tiny Terraces {GameVersion}, you have {gameVersion}.");
@@ -374,6 +423,10 @@ namespace TinyMultiplayer.Net
             ActionReceived(c.Id, data);
           }
           break;
+        case Msg.Chat:
+          string text = Protocol.CleanChat(r.ReadString());
+          if (text.Length > 0 && Now >= c.NextChatAt) { c.NextChatAt = Now + Protocol.ChatInterval; BroadcastChat(c.Id, text); }
+          break;
         case Msg.Cursor:
           bool visible = r.ReadBoolean();
           float x = r.ReadSingle(), y = r.ReadSingle();
@@ -412,7 +465,7 @@ namespace TinyMultiplayer.Net
       {
         TcpClient tcp; string error;
         lock (_joinAttempt) { tcp = _joined; error = _joinError; }
-        if (error != null) { Fail($"Couldn't connect to {Target}: {error}"); return; }
+        if (error != null) { Fail($"Couldn't connect to {Target}: {error}", SessionEnd.Lost); return; }
         if (tcp == null) return; // still connecting
         _host = new Connection(tcp);
         _hostLastHeard = now;
@@ -422,6 +475,7 @@ namespace TinyMultiplayer.Net
           w.Write(Protocol.Version); w.Write(_modVersion); w.Write(LocalName); w.Write(GameVersion ?? "");
           w.Write((ushort)ids.Count);
           foreach (string cid in ids) w.Write(cid);
+          w.Write(Password ?? "");
         }));
       }
 
@@ -441,7 +495,7 @@ namespace TinyMultiplayer.Net
         _host.Send(Protocol.Frame(Msg.Cursor, w => { w.Write(visible); w.Write(c.X); w.Write(c.Y); }));
       }
       if (now - _hostLastHeard > Protocol.SilenceTimeout) _host.Abort("timed out");
-      if (_host.IsClosed) Fail($"Disconnected from {Target} ({_host.CloseReason}).");
+      if (_host.IsClosed) Fail($"Disconnected from {Target} ({_host.CloseReason}).", SessionEnd.Lost);
     }
 
     private void HandleFromHost(byte[] payload)
@@ -457,7 +511,7 @@ namespace TinyMultiplayer.Net
           Log($"Joined {Target} as player {LocalId}.", false);
           break;
         case Msg.Reject:
-          Fail($"{Target}: {r.ReadString()}");
+          Fail($"{Target}: {r.ReadString()}", SessionEnd.Refused);
           break;
         case Msg.Players:
           int count = r.ReadByte();
@@ -505,6 +559,11 @@ namespace TinyMultiplayer.Net
             WorldReceived(data);
           }
           break;
+        case Msg.Chat:
+          byte from = r.ReadByte();
+          string line = Protocol.CleanChat(r.ReadString());
+          if (line.Length > 0) ChatReceived?.Invoke(from, line);
+          break;
         case Msg.Ping:
           var pong = (byte[])payload.Clone();
           pong[0] = (byte)Msg.Pong;
@@ -521,8 +580,9 @@ namespace TinyMultiplayer.Net
 
     private static bool IsFinite(float f) => !float.IsNaN(f) && !float.IsInfinity(f);
 
-    private void Fail(string message)
+    private void Fail(string message, SessionEnd end)
     {
+      LastEnd = end;
       Log(message, true);
       _host?.Close("left");
       _host = null;

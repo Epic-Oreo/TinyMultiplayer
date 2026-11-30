@@ -453,6 +453,32 @@ namespace TinyMultiplayer
   {
     private static bool Copy => FarmTransfer.PlayingCopy;
 
+    private static readonly AccessTools.FieldRef<Manager, string> TypedName = AccessTools.FieldRefAccess<Manager, string>("animalName");
+    private static readonly AccessTools.FieldRef<Manager, Animal> NamingAnimal = AccessTools.FieldRefAccess<Manager, Animal>("currentAnimal");
+
+    /// <summary>
+    /// Host: a hatched animal joins the animal list (what the sync sends) at once, under its species for now,
+    /// instead of when the host has typed its name.
+    /// </summary>
+    [HarmonyPostfix, HarmonyPatch(typeof(Manager), nameof(Manager.RequestAnimalNamePopup))]
+    private static void HatchedNamePopup(Manager __instance, Animal data)
+    {
+      if (TinyMultiplayerMod.Session.State != SessionState.Hosting || data == null || data.animalSlotRef != null || data.data == null) return;
+      string species = data.data.name.Replace("a_", "");
+      __instance.AddAnimalSlot(data, species.Length > 0 ? char.ToUpperInvariant(species[0]) + species.Substring(1) : "Baby");
+    }
+
+    /// <summary>Host: the name typed in the popup goes on the row added above (AddAnimalSlot skips an animal that has one).</summary>
+    [HarmonyPrefix, HarmonyPatch(typeof(Manager), "internalNameConfirm")]
+    private static void NameConfirmed(Manager __instance)
+    {
+      Animal animal = NamingAnimal(__instance);
+      string name = TypedName(__instance);
+      if (animal == null || animal.animalSlotRef == null || string.IsNullOrEmpty(name)) return;
+      animal.playerSetName = name;
+      if (animal.animalSlotRef.nameField != null) animal.animalSlotRef.nameField.SetTextWithoutNotify(name);
+    }
+
     /// <summary>One the game would buy goes to the host; one it would refuse runs here (its popup).</summary>
     [HarmonyPrefix, HarmonyPatch(typeof(Manager), nameof(Manager.PurchaseAnimal))]
     private static bool PurchaseAnimal(Manager __instance, AnimalPurchaseData data)

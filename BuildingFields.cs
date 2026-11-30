@@ -31,6 +31,8 @@ namespace TinyMultiplayer
       public Type Type;
       public Func<object, object> Get;
       public Action<object, object> Set;
+      /// <summary>Set for SpecialBuildings' text values instead of Set.</summary>
+      public Func<MonoBehaviour, string, Func<string, Item>, bool> SetText;
     }
 
     private static readonly Dictionary<Type, List<Accessor>> Cache = new Dictionary<Type, List<Accessor>>();
@@ -48,21 +50,61 @@ namespace TinyMultiplayer
       return values;
     }
 
-    /// <summary>Writes the fields that differ. Returns how many it couldn't (unknown item/recipe).</summary>
+    /// <summary>Writes the fields that differ, then redraws the components it changed. Returns how many it couldn't (unknown item/recipe).</summary>
     public static int Write(Transform building, Dictionary<string, string> values, Func<string, Item> itemById)
     {
       int failed = 0;
+      var changed = new List<MonoBehaviour>();
       foreach (var comp in building.GetComponents<MonoBehaviour>())
       {
         if (comp == null) continue;
+        bool any = false;
         foreach (var a in AccessorsFor(comp.GetType()))
         {
           if (!values.TryGetValue(a.Key, out string text) || Format(a.Get(comp)) == text) continue;
-          if (TryParse(a.Type, comp.GetType(), text, itemById, out object value)) a.Set(comp, value);
+          if (a.SetText != null) { if (a.SetText(comp, text, itemById)) any = true; else failed++; }
+          else if (TryParse(a.Type, comp.GetType(), text, itemById, out object value)) { a.Set(comp, value); any = true; }
           else failed++;
         }
+        if (any) changed.Add(comp);
       }
+      foreach (var comp in changed) Refresh(comp); // after every component: a redraw may read another's fields (BuildingRef.isProducing)
       return failed;
+    }
+
+    /// <summary>True while Refresh runs the menu methods, so BuildingMenuHooks doesn't send them back as the joiner's.</summary>
+    public static bool Refreshing { get; private set; }
+
+    private static readonly HashSet<Type> RefreshFailed = new HashSet<Type>();
+    private static readonly string[] RefreshMethods = { "CheckUIStuff", "CheckFilled" };
+
+    /// <summary>
+    /// A production building's menu after its fields were set: the UI part of its ExternalStart (which
+    /// also starts production, so it isn't called). The selected index follows the recipe as Load sets it.
+    /// </summary>
+    private static void Refresh(MonoBehaviour comp)
+    {
+      Type t = comp.GetType();
+      const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+      Refreshing = true;
+      try { if (SpecialBuildings.Refresh(comp)) return; }
+      catch (Exception e) { if (RefreshFailed.Add(t)) MelonLoader.MelonLogger.Warning($"[MP] Redrawing {t.Name} failed: {e.InnerException?.Message ?? e.Message}"); return; }
+      finally { Refreshing = false; }
+      MethodInfo swap = t.GetMethod("SwapRecipe", flags, null, new[] { typeof(int) }, null);
+      if (swap == null) return; // not a production building
+      Refreshing = true;
+      try
+      {
+        var recipe = t.GetField("recipe", flags)?.GetValue(comp) as StoredRecipe;
+        var recipes = t.GetField("availableRecipes", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) as List<StoredRecipe>;
+        FieldInfo index = t.GetField("currentlySelectedRecipe", flags);
+        int i = recipe != null && recipes != null ? recipes.IndexOf(recipe) : -1;
+        if (i >= 0 && index != null) index.SetValue(comp, i);
+        swap.Invoke(comp, new object[] { 0 });
+        foreach (string name in RefreshMethods) t.GetMethod(name, flags, null, Type.EmptyTypes, null)?.Invoke(comp, null);
+      }
+      catch (Exception e) { if (RefreshFailed.Add(t)) MelonLoader.MelonLogger.Warning($"[MP] Redrawing {t.Name}'s menu failed: {e.InnerException?.Message ?? e.Message}"); }
+      finally { Refreshing = false; }
     }
 
     private static List<Accessor> AccessorsFor(Type type)
@@ -70,7 +112,8 @@ namespace TinyMultiplayer
       if (Cache.TryGetValue(type, out var list)) return list;
       list = new List<Accessor>();
       const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-      foreach (string name in Names)
+      string prefix = type.Name + ".";
+      foreach (string name in Names.Concat(SpecialBuildings.Fields.Where(n => n.StartsWith(prefix)).Select(n => n.Substring(prefix.Length))))
       {
         FieldInfo f = type.GetField(name, flags);
         if (f != null && Supported(f.FieldType) && !f.IsInitOnly)
@@ -81,6 +124,11 @@ namespace TinyMultiplayer
         PropertyInfo p = type.GetProperty(name, flags);
         if (p != null && Supported(p.PropertyType) && p.GetGetMethod(true) != null && p.GetSetMethod(true) != null)
           list.Add(new Accessor { Key = type.Name + "." + name, Type = p.PropertyType, Get = o => p.GetValue(o), Set = (o, v) => p.SetValue(o, v) });
+      }
+      foreach (var tf in SpecialBuildings.TextFieldsFor(type))
+      {
+        var get = tf.Get;
+        list.Add(new Accessor { Key = prefix + tf.Name, Type = typeof(string), Get = o => get((MonoBehaviour)o), SetText = tf.Set });
       }
       Cache[type] = list;
       return list;

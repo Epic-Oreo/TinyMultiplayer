@@ -6,6 +6,8 @@
 // Options: --trace logs every received message.
 //          --compat <file>  game version + content ids to send/expect (the mod writes UserData/TinyMultiplayer/compat.txt; cli.sh passes it)
 //          --farm <file>    host: send this save file (e.g. a copy of your slot's ...saveEn.dat) to joiners
+//          --password <pw>  host: joiners must give it; join: give it
+// Chat lines are printed; type a line and Enter to say it.
 // Ctrl+C quits.
 using System;
 using System.Collections.Generic;
@@ -20,12 +22,15 @@ public static class MpCli
   public static int Main(string[] args)
   {
     bool trace = args.Contains("--trace");
-    string compat = Option(ref args, "--compat"), farm = Option(ref args, "--farm");
+    string compat = Option(ref args, "--compat"), farm = Option(ref args, "--farm"), password = Option(ref args, "--password");
     args = args.Where(a => a != "--trace").ToArray();
     string mode = args.FirstOrDefault();
     if (mode == "selftest") return SelfTest();
 
-    var s = new Session("cli") { Trace = trace, Log = (t, problem) => Console.WriteLine((problem ? "! " : "  ") + t) };
+    var s = new Session("cli") { Trace = trace, Log = (t, problem) => Console.WriteLine((problem ? "! " : "  ") + t), Password = password ?? "" };
+    s.ChatReceived = (id, text) => Console.WriteLine($"  [{s.Players.FirstOrDefault(p => p.Id == id)?.Name ?? "Player " + id}] {text}");
+    var typed = new System.Collections.Concurrent.ConcurrentQueue<string>();
+    new Thread(() => { string l; while ((l = Console.ReadLine()) != null) typed.Enqueue(l); }) { IsBackground = true }.Start();
     if (compat != null && File.Exists(compat))
     {
       var lines = File.ReadAllLines(compat);
@@ -46,7 +51,7 @@ public static class MpCli
       s.Join(host, port, args.Length > 2 ? args[2] : "CLI player");
     else
     {
-      Console.WriteLine("usage: cli.sh host [port] [name] | join <ip[:port]> [name] | selftest   [--trace]");
+      Console.WriteLine("usage: cli.sh host [port] [name] | join <ip[:port]> [name] | selftest   [--trace] [--password <pw>]");
       return 2;
     }
 
@@ -62,6 +67,7 @@ public static class MpCli
       double angle = clock.Elapsed.TotalSeconds * 2;
       if (other.HasValue) s.SetLocalCursor(true, other.Value.X + 1.5f * (float)Math.Cos(angle), other.Value.Y + 1.5f * (float)Math.Sin(angle));
       else s.SetLocalCursor(false, 0, 0);
+      while (typed.TryDequeue(out string line)) s.SendChat(line);
       s.Update();
       string names = string.Join(", ", s.Players.Select(p => $"{p.Id}:{p.Name}"));
       if (names != shown) { Console.WriteLine($"  players: {names}"); shown = names; }
@@ -97,6 +103,10 @@ public static class MpCli
     Check(Protocol.TryParseAddress("1.2.3.4", out var h, out var p) && h == "1.2.3.4" && p == Protocol.DefaultPort, "address without port");
     Check(Protocol.TryParseAddress(" example.com:9000 ", out h, out p) && h == "example.com" && p == 9000, "address with port");
     Check(!Protocol.TryParseAddress("1.2.3.4:99999", out h, out p) && !Protocol.TryParseAddress("", out h, out p) && !Protocol.TryParseAddress(":7777", out h, out p), "bad addresses refused");
+    Check(Protocol.TryParseAddress("[::1]:9000", out h, out p) && h == "::1" && p == 9000, "IPv6 with port");
+    Check(Protocol.TryParseAddress("fe80::1", out h, out p) && h == "fe80::1" && p == Protocol.DefaultPort
+          && Protocol.TryParseAddress("[::1]", out h, out p) && h == "::1" && p == Protocol.DefaultPort, "IPv6 without port");
+    Check(!Protocol.TryParseAddress("[::1]x", out h, out p) && !Protocol.TryParseAddress("[]:7", out h, out p) && !Protocol.TryParseAddress("[::1]:0", out h, out p), "bad IPv6 refused");
     Check(Protocol.CleanName(" <b>Al\nex</b> ") == "bAlex/b" && Protocol.CleanName("") == "Player" && Protocol.CleanName(new string('x', 99)).Length == Protocol.MaxNameLength, "CleanName");
     var frame = Protocol.Frame(Msg.Reject, w => w.Write("hi"));
     Check(Protocol.ReadInt(frame) == frame.Length - 4 && frame[4] == (byte)Msg.Reject, "frame length prefix");
@@ -155,6 +165,34 @@ public static class MpCli
     extra.Join("127.0.0.1", port, "Late");
     Pump(() => extra.State == SessionState.Offline, host, clients.Append(extra).ToArray());
     Check(extra.State == SessionState.Offline && log.ToString().Contains("full"), "4th client refused as full");
+
+    // Password: none or a wrong one is refused before anything else; the right one gets as far as "full".
+    host.Password = "secret";
+    var noPw = Make("nopw"); noPw.Join("127.0.0.1", port, "NoPw");
+    var badPw = Make("badpw"); badPw.Password = "guess"; badPw.Join("127.0.0.1", port, "BadPw");
+    var goodPw = Make("goodpw"); goodPw.Password = "secret"; goodPw.GameVersion = "0.1"; goodPw.Join("127.0.0.1", port, "GoodPw");
+    var pwTries = new[] { noPw, badPw, goodPw };
+    Pump(() => pwTries.All(c => c.State == SessionState.Offline), host, clients.Concat(pwTries).ToArray());
+    Check(log.ToString().Contains("nopw: ! 127.0.0.1:" + port + ": This game needs a password."), "no password refused");
+    Check(log.ToString().Contains("badpw: ! 127.0.0.1:" + port + ": Wrong password."), "wrong password refused");
+    Check(log.ToString().Contains("goodpw: ! 127.0.0.1:" + port + ": Different game versions"), "right password passes (then the game version check refuses)");
+    host.Password = "";
+
+    // Chat: a client's line reaches everyone, itself included, tagged with its id; the host's too; junk and floods are dropped.
+    var heard = new List<string>[4];
+    for (int i = 0; i < 4; i++) heard[i] = new List<string>();
+    host.ChatReceived = (id, t) => heard[0].Add(id + ":" + t);
+    for (int i = 0; i < 3; i++) { int k = i + 1; clients[i].ChatReceived = (id, t) => heard[k].Add(id + ":" + t); }
+    byte chatter = clients[0].LocalId;
+    clients[0].SendChat(" hi <b>all</b>\n ");
+    clients[0].SendChat("too fast"); // inside ChatInterval: dropped by the host
+    clients[1].SendChat(" \n<>");     // nothing left after cleaning: not sent
+    host.SendChat("from host");
+    Pump(() => heard.All(e => e.Count >= 2), host, clients);
+    Pump(() => false, host, clients, 0.3);
+    string want = chatter + ":hi ball/b";
+    Check(heard.All(e => e.Contains(want) && e.Contains("0:from host")), "chat reaches everyone: " + string.Join(" | ", heard.Select(e => string.Join(",", e))));
+    Check(heard.All(e => e.Count == 2), "chat flood and empty lines dropped");
 
     // Pings go out every second and come back as Pongs.
     host.Trace = true;
@@ -215,6 +253,14 @@ public static class MpCli
     Check(host.Players.Count == 3 && clients[0].Players.Count == 3, "leave seen by host and others");
     Pump(() => !clients[0].Cursors.ContainsKey(c2), host, clients);
     Check(!clients[0].Cursors.ContainsKey(c2), "leaver's cursor removed");
+    Check(clients[1].LastEnd == SessionEnd.Stopped && extra.LastEnd == SessionEnd.Refused, "leaving counts as stopped, a refusal as refused");
+
+    // IPv6: the host listens on both, so a joiner on ::1 gets in.
+    var six = Make("six");
+    six.Join("::1", port, "Six");
+    Pump(() => six.State == SessionState.Connected || six.State == SessionState.Offline, host, clients.Append(six).ToArray());
+    Check(six.State == SessionState.Connected && six.Target == "[::1]:" + port, "joined over IPv6 (" + six.State + ")");
+    six.Stop();
 
     // The host stops; the clients drop back to offline.
     host.Stop();
@@ -226,6 +272,7 @@ public static class MpCli
     nobody.Join("127.0.0.1", port, "Lonely");
     Pump(() => nobody.State == SessionState.Offline, null, new[] { nobody });
     Check(nobody.State == SessionState.Offline && log.ToString().Contains("Couldn't connect"), "connect failure reported");
+    Check(nobody.LastEnd == SessionEnd.Lost && clients[0].LastEnd == SessionEnd.Refused, "no connection counts as lost, the host stopping as refused");
 
     if (_failures > 0) Console.WriteLine(log);
     Console.WriteLine(_failures == 0 ? "All checks passed." : $"{_failures} check(s) failed.");
@@ -331,7 +378,7 @@ public static class MpCli
       new PlayerAction { Kind = ActionKind.Demolish, X = 2, Y = 2, X2 = 3 },
       new PlayerAction { Kind = ActionKind.BuyLand, X = -9, Y = 4 } }));
     Check(b4.Count == 3 && b4[0].Item == "Keg" && b4[1].X2 == 3 && b4[2].Kind == ActionKind.BuyLand && b4[2].X == -9, "place/demolish/buy-land round trip");
-    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.PlaceEgg + 1 } }), "the next unused action kind is refused");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.CreatureFound + 1 } }), "the next unused action kind is refused");
     var life = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> {
       new PlayerAction { Kind = ActionKind.FishCatch, Item = "Carp", X = 83, Y = 4 },
       new PlayerAction { Kind = ActionKind.DropAnimal, X = 2, X2 = -12345, Y2 = 67890 },
@@ -415,6 +462,10 @@ public static class MpCli
     var bigOrder = new WorldUpdate { Kind = WorldUpdate.Diff, TaskOrder = Enumerable.Range(0, WorldUpdate.MaxTaskOrder + 1).ToList() };
     bool bigRefused; try { WorldUpdate.Decode(bigOrder.Encode()); bigRefused = false; } catch (InvalidDataException) { bigRefused = true; }
     Check(bigRefused, "oversized task order refused");
+    ts.Creatures.Add(7);
+    var cd = WorldUpdate.Decode(tb.Diff(ts).Encode());
+    Check(cd.Creatures != null && cd.Creatures.SequenceEqual(new[] { 7 }) && cd.TaskOrder == null && tb.Diff(ts) == null
+          && WorldUpdate.Decode(tb.Full(ts)[0].Encode()).Creatures.SequenceEqual(new[] { 7 }), "found creatures: sent when they change and in the full state");
 
     // Fishing: the whole state round trips; the host prices catches as the game does.
     var fu = new FishingUpdate { ReelSpeed = 2, ReelPower = 1, InventorySpace = 3, BoostPower = 1, BaitLevel = 4, FishingLevel = 5, FishingExp = 17, FirstStarted = true, AutoFishing = true,
@@ -455,6 +506,11 @@ public static class MpCli
     Check(dd.Deliveries.Count == 1 && dd.Deliveries[0].Key == 7 && dd.Deliveries[0].Timer == 120.5f && dd.Deliveries[0].GoAway && dd.Deliveries[0].StartX == -20
       && dd.Eggs.Count == 1 && dd.Eggs[0].X == 4.5f, "deliveries and eggs round trip");
 
+    // Notices: a host popup for the joiner who caused it; only error keys.
+    Check(Notice.Decode(new Notice { Key = "error.nomoney1" }.Encode()).Key == "error.nomoney1", "notice round trip");
+    bool noticeRefused; try { Notice.Decode(new Notice { Key = "<b>hi</b>" }.Encode()); noticeRefused = false; } catch (InvalidDataException) { noticeRefused = true; }
+    Check(noticeRefused, "a notice that isn't an error key refused");
+
     // Items: the first list is full; then only changes; removals; a big full list comes in parts.
     var ib = new ItemBaseline();
     var items = new Dictionary<int, ItemState> { [11] = new ItemState { Id = "wheat", Carrier = -1, X = 3, Y = 4 }, [12] = new ItemState { Id = "log", Carrier = 0, X = 0, Y = 0.5f } };
@@ -475,6 +531,14 @@ public static class MpCli
           && iu[0].Encode().Length < Protocol.MaxFrame, "big full item list in parts (the client drops anything unlisted, so no removals needed)");
     var ir = ItemUpdate.Decode(new ItemUpdate { Full = true, Last = false, Items = { new KeyValuePair<int, ItemState>(-7, new ItemState { Id = "egg", Carrier = 4, X = -0.25f, Y = 0.75f }) }, Removed = { 9 } }.Encode());
     Check(ir.Full && !ir.Last && ir.Items[0].Key == -7 && ir.Items[0].Value.Id == "egg" && ir.Items[0].Value.Carrier == 4 && ir.Items[0].Value.X == -0.25f && ir.Removed[0] == 9, "item update round trip");
+    var gdb = new BuildingBaseline(BuildingUpdate.GuyDetailsKind);
+    var gdNow = new Dictionary<int, Dictionary<string, string>> { [2] = new Dictionary<string, string> { ["name"] = "Bo", ["jobs"] = "CH" } };
+    var gd = BuildingUpdate.Decode(gdb.Diff(gdNow).Encode());
+    gdNow[2]["jobs"] = "C";
+    var gd2 = gdb.Diff(gdNow);
+    Check(gd.Type == BuildingUpdate.GuyDetailsKind && gd.Buildings[0].Key == 2 && gd.Buildings[0].Value["name"] == "Bo"
+          && gd2.Buildings[0].Value.Count == 1 && gd2.Buildings[0].Value["jobs"] == "C"
+          && BuildingUpdate.Decode(new BuildingBaseline().Diff(gdNow).Encode()).Type == BuildingUpdate.Kind, "worker details: own kind, only changes sent");
   }
 
   private static void Pump(Func<bool> done, Session host, Session[] clients, double seconds = 5)

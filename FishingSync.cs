@@ -281,6 +281,33 @@ namespace TinyMultiplayer
   [HarmonyPatch(typeof(FishingMinigame))]
   internal static class FishingHooks
   {
+    private static readonly AccessTools.FieldRef<FishingMinigame, bool> Casted = AccessTools.FieldRefAccess<FishingMinigame, bool>("casted");
+    private static readonly AccessTools.FieldRef<FishingMinigame, bool> Manually = AccessTools.FieldRefAccess<FishingMinigame, bool>("fishingManually");
+    private static readonly AccessTools.FieldRef<FishingMinigame, bool> Playing = AccessTools.FieldRefAccess<FishingMinigame, bool>("minigameActive");
+
+    /// <summary>
+    /// Auto fishing is the host's alone (else every player's fella fills the shared bag): on a copy the minigame
+    /// runs as if it weren't bought, so the joiner casts by hand. The shared upgrade stays as the host sent it.
+    /// </summary>
+    [HarmonyPrefix, HarmonyPatch("Update")]
+    private static void NoAutoCast(FishingMinigame __instance, out bool __state)
+    {
+      var u = __instance.activeUpgrades;
+      __state = FarmTransfer.PlayingCopy && u != null && u.autoFishing;
+      if (__state) u.autoFishing = false;
+    }
+
+    [HarmonyPostfix, HarmonyPatch("Update")]
+    private static void RestoreAutoCast(FishingMinigame __instance, bool __state)
+    {
+      if (!__state) return;
+      __instance.activeUpgrades.autoFishing = true;
+      // The game hides the cast button once auto fishing is bought; a joiner needs it.
+      var button = __instance.fishingManualCastButton;
+      bool idle = !Casted(__instance) && !Manually(__instance) && !Playing(__instance);
+      if (button != null && button.activeSelf != idle) button.SetActive(idle);
+    }
+
     [HarmonyPrefix, HarmonyPatch(nameof(FishingMinigame.AddCaughtFish))]
     private static bool AddCaughtFish(FishingMinigame __instance) => !FarmTransfer.PlayingCopy || FishingSync.CatchOnCopy(__instance);
 

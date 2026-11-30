@@ -24,7 +24,14 @@ namespace TinyMultiplayer
     private static MelonPreferences_Entry<string> _name, _address;
     private static MelonPreferences_Entry<int> _port;
     private static string _portText, _lastProblem, _lanIp;
+    private static string _password = ""; // kept for this run only, not in the preferences file
+    private static string _joinedAddress, _joinedPassword; // what the last join used, for reconnecting
+    private static bool _wasPlaying;
+    private static float _reconnectUntil, _nextReconnect; // realtime; 0 = not reconnecting
+    private const float ReconnectSeconds = 60f, ReconnectEvery = 5f;
     private static bool _compatWritten, _wasOnCopy;
+    /// <summary>Who was in the game last frame (id → name), to show joins and leaves; null until the first player list.</summary>
+    private static System.Collections.Generic.Dictionary<byte, string> _knownPlayers;
 
     public override void OnInitializeMelon()
     {
@@ -44,6 +51,14 @@ namespace TinyMultiplayer
       };
       Session.ClientReady = id => WorldSync.OnClientReady(Session, id);
       Session.ActionReceived = ActionSync.Execute;
+      Session.ChatReceived = OnChat;
+      // In a game, console lines without "/" are chat.
+      Commands.PlainTextHandler = text =>
+      {
+        if (Session.State != SessionState.Hosting && Session.State != SessionState.Connected) return false;
+        Session.SendChat(text);
+        return true;
+      };
       TinyUI.AddMenuSection("Multiplayer", DrawMenu);
       VersionDisplay.Add("TinyMultiplayer", $"{Info.Version} (protocol {Protocol.Version})");
       MpCommands.RegisterAll();
@@ -62,6 +77,48 @@ namespace TinyMultiplayer
         ActionSync.Flush(Session);
       }
       LeaveCopyWithSession();
+      AnnounceJoinsAndLeaves();
+      Reconnect();
+    }
+
+    /// <summary>
+    /// A joiner who was playing and lost the connection (not refused, not leaving on purpose) goes back to
+    /// the main menu as usual, then joins again every few seconds for a minute, loading the host's farm afresh.
+    /// </summary>
+    private static void Reconnect()
+    {
+      float now = Time.realtimeSinceStartup;
+      bool playing = Session.State == SessionState.Connected && FarmTransfer.PlayingCopy;
+      if (playing) _reconnectUntil = 0f;
+      else if (_wasPlaying && Session.State == SessionState.Offline && Session.LastEnd == SessionEnd.Lost)
+      {
+        _reconnectUntil = now + ReconnectSeconds;
+        _nextReconnect = now + 2f;
+        Log($"Lost the connection: trying to rejoin {_joinedAddress} for a minute.", true);
+      }
+      _wasPlaying = playing;
+
+      if (_reconnectUntil == 0f || Session.State != SessionState.Offline) return;
+      if (Session.LastEnd != SessionEnd.Lost) { _reconnectUntil = 0f; return; } // cancelled, or the host refused or stopped
+      if (now > _reconnectUntil) { _reconnectUntil = 0f; Log($"Gave up rejoining {_joinedAddress}.", true); return; }
+      if (now < _nextReconnect || FarmTransfer.CantJoinReason() != null) return; // still on the way back to the main menu
+      _nextReconnect = now + ReconnectEvery;
+      Report(Join(_joinedAddress, _joinedPassword));
+    }
+
+    public static bool Reconnecting => _reconnectUntil != 0f;
+
+    /// <summary>"Alex joined." / "Alex left." in the chat box (a reused id with a new name counts as both). The first list after hosting or joining is who was already there: not announced.</summary>
+    private static void AnnounceJoinsAndLeaves()
+    {
+      var now = Session.Players.ToDictionary(p => p.Id, p => p.Name);
+      if (Session.State == SessionState.Offline || now.Count == 0) { _knownPlayers = null; return; }
+      if (_knownPlayers != null)
+      {
+        foreach (var p in _knownPlayers) if (!now.TryGetValue(p.Key, out var n) || n != p.Value) Presence.AddLine(p.Key, $"{p.Value} left.");
+        foreach (var p in now) if (!_knownPlayers.TryGetValue(p.Key, out var n) || n != p.Value) Presence.AddLine(p.Key, $"{p.Value} joined.");
+      }
+      _knownPlayers = now;
     }
 
     /// <summary>
@@ -84,6 +141,14 @@ namespace TinyMultiplayer
     }
 
     public override void OnApplicationQuit() => Session.Stop("quit");
+
+    private static void OnChat(byte id, string text)
+    {
+      string name = Presence.NameOf(Session, id);
+      MelonLogger.Msg($"{name}: {text}");
+      ConsoleWindow.Add($"[MP] {name}: {text}", Commands.LogKind.Info);
+      Presence.AddChat(id, name, text);
+    }
 
     private static void OnFarmArrived(byte[] file)
     {
@@ -131,10 +196,11 @@ namespace TinyMultiplayer
     }
 
     /// <summary>Returns an error message, or null when hosting started.</summary>
-    public static string Host(int port)
+    public static string Host(int port, string password)
     {
       if (port < 1 || port > 65535) return "Port must be 1-65535.";
       Session.ContentIds = FarmTransfer.ContentIds();
+      Session.Password = password ?? "";
       WorldSync.Reset();
       ActionSync.Reset();
       try { Session.Host(port, Name); }
@@ -147,17 +213,20 @@ namespace TinyMultiplayer
     }
 
     /// <summary>Returns an error message, or null when connecting started.</summary>
-    public static string Join(string address)
+    public static string Join(string address, string password)
     {
       if (!Protocol.TryParseAddress(address, out string host, out int port)) return $"Not an address: \"{address}\" (use ip or ip:port).";
       string cant = FarmTransfer.CantJoinReason();
       if (cant != null) return cant;
       Session.ContentIds = FarmTransfer.ContentIds();
+      Session.Password = password ?? "";
       WorldSync.Reset();
       ActionSync.Reset();
       try { Session.Join(host, port, Name); }
       catch (InvalidOperationException e) { return e.Message; }
       _address.Value = address.Trim();
+      _joinedAddress = address.Trim();
+      _joinedPassword = password;
       _lastProblem = null;
       return null;
     }
@@ -185,14 +254,24 @@ namespace TinyMultiplayer
       switch (Session.State)
       {
         case SessionState.Offline:
+          if (Reconnecting)
+          {
+            GUILayout.Label($"Lost the connection: rejoining {_joinedAddress}...");
+            if (GUILayout.Button("Cancel")) _reconnectUntil = 0f;
+            break;
+          }
           // Sized from the text with the current skin: the game skin's font is much wider than the dark one.
-          var labelWidth = GUILayout.Width(GUI.skin.label.CalcSize(new GUIContent("Address")).x + 4);
+          var labelWidth = GUILayout.Width(GUI.skin.label.CalcSize(new GUIContent("Password")).x + 4);
           var portWidth = GUILayout.Width(GUI.skin.textField.CalcSize(new GUIContent("77777")).x);
           var fit = GUILayout.ExpandWidth(false);
           GUILayout.BeginHorizontal();
           GUILayout.Label("Name", labelWidth);
           string name = GUILayout.TextField(_name.Value, Protocol.MaxNameLength);
           if (name != _name.Value) _name.Value = name;
+          GUILayout.EndHorizontal();
+          GUILayout.BeginHorizontal();
+          GUILayout.Label("Password", labelWidth);
+          _password = GUILayout.PasswordField(_password, '*', 64);
           GUILayout.EndHorizontal();
 
           // Hosting shares the loaded save; joining loads the host's farm, so it starts from the main menu.
@@ -202,7 +281,7 @@ namespace TinyMultiplayer
             GUILayout.Label("Port", labelWidth);
             _portText = GUILayout.TextField(_portText, 5, portWidth);
             if (GUILayout.Button("Host"))
-              Report(int.TryParse(_portText, out int port) ? Host(port) : "Port must be a number.");
+              Report(int.TryParse(_portText, out int port) ? Host(port, _password) : "Port must be a number.");
             GUILayout.EndHorizontal();
           }
           else if (!FarmTransfer.InFarm)
@@ -211,7 +290,7 @@ namespace TinyMultiplayer
             GUILayout.Label("Address", labelWidth);
             _address.Value = GUILayout.TextField(_address.Value, 100);
             if (GUILayout.Button("Join", fit))
-              Report(Join(_address.Value));
+              Report(Join(_address.Value, _password));
             GUILayout.EndHorizontal();
           }
 
@@ -231,7 +310,8 @@ namespace TinyMultiplayer
           if (Session.SnapshotProgress >= 0)
             GUILayout.Label($"Downloading the host's farm... {Session.SnapshotProgress * 100:0}%", TinyUI.SmallLabel);
           else if (Session.State == SessionState.Connected && FarmTransfer.PlayingCopy)
-            GUILayout.Label("Watching the host's farm: land, soil, floors, buildings, crops, weeds, workers, gold and inventory follow the host. Items, what's inside buildings, game speed, milestones, weather and time of day too. You can plant, harvest, build, demolish, buy land and use the shop (the host carries it out). Building menus (recipes, counts) and buying animals aren't possible yet. Nothing here is saved.", TinyUI.SmallLabel);
+            GUILayout.Label("Playing on the host's farm: everything follows the host, and what you do is carried out by the host. Nothing here is saved.", TinyUI.SmallLabel);
+          GUILayout.Label("Chat: open the console with ` and type.", TinyUI.SmallLabel);
           foreach (var p in Session.Players)
           {
             Color old = GUI.color;
