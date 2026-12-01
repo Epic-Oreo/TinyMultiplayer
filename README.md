@@ -1,3 +1,7 @@
+
+> [!CAUTION]
+> **This project uses AI! You can read more about it [HERE](https://github.com/Epic-Oreo/TinyLib/blob/main/AI_DISCLOSURE.md)**
+
 # TinyMultiplayer
 
 Co-op multiplayer for **Tiny Terraces**. One player hosts their farm and up to three friends join it. Everyone shares the same farm, gold and inventory, and anyone can plant, harvest, build, fish, look after animals and use the shop.
