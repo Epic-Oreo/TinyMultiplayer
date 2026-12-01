@@ -14,7 +14,7 @@ namespace TinyMultiplayer
 {
   /// <summary>
   /// Co-op on one shared farm: one player hosts their save, the others join it.
-  /// The design and build steps are in ../multiplayer-plan.md. Step 0: connections only
+  /// The design and build steps are in notes/multiplayer-plan.md (TinyT workspace). Step 0: connections only
   /// (host/join by IP and port, player list, ping); nothing in the game is synced yet.
   /// </summary>
   public class TinyMultiplayerMod : MelonMod

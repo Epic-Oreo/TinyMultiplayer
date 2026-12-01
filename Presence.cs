@@ -57,7 +57,7 @@ namespace TinyMultiplayer
       try { DrawAll(); }
       catch (Exception e)
       {
-        // Once, not every frame. Type + message only: see notes.md on formatting exceptions.
+        // Once, not every frame. Type + message only: see notes/notes.md on formatting exceptions.
         _broken = true;
         MelonLogger.Warning($"Can't draw other players' cursors, turned off until restart: {Commands.Describe(e)}");
       }
