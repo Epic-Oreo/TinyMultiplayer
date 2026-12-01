@@ -11,10 +11,16 @@ namespace TinyMultiplayer
     {
       Commands.Register(new Commands.Command
       {
-        Name = "host", Usage = "[port] [password]",
-        Description = $"Hosts a multiplayer game (port {Protocol.DefaultPort} unless given). With a password, joiners must give it.",
+        Name = "host", Usage = "[port | steam] [password]",
+        Description = $"Hosts a multiplayer game (port {Protocol.DefaultPort} unless given; steam: over Steam, friends join from their menu). With a password, joiners must give it.",
         Run = ctx =>
         {
+          if (ctx.Arg(0) == "steam")
+          {
+            string steamError = TinyMultiplayerMod.HostSteam(ctx.Arg(1));
+            if (steamError != null) ctx.Error(steamError); else ctx.Reply($"Hosting on {TinyMultiplayerMod.HostAddressText}");
+            return;
+          }
           int port = Protocol.DefaultPort;
           if (ctx.Arg(0) != null && !int.TryParse(ctx.Arg(0), out port)) { ctx.Error("Usage: /host [port] [password]"); return; }
           string error = TinyMultiplayerMod.Host(port, ctx.Arg(1));
@@ -25,11 +31,18 @@ namespace TinyMultiplayer
 
       Commands.Register(new Commands.Command
       {
-        Name = "join", Usage = "<ip[:port]> [password]",
-        Description = "Joins a multiplayer game.",
+        Name = "join", Usage = "<ip[:port]> [password] | steam <steamid64> [password]",
+        Description = "Joins a multiplayer game, by address or over Steam.",
         Run = ctx =>
         {
-          if (ctx.Arg(0) == null) { ctx.Error("Usage: /join <ip[:port]> [password]"); return; }
+          if (ctx.Arg(0) == null) { ctx.Error("Usage: /join <ip[:port]> [password] | steam <steamid64> [password]"); return; }
+          if (ctx.Arg(0) == "steam")
+          {
+            if (!ulong.TryParse(ctx.Arg(1), out ulong steamId)) { ctx.Error("Usage: /join steam <steamid64> [password]"); return; }
+            string steamError = TinyMultiplayerMod.JoinSteam(steamId, ctx.Arg(2));
+            if (steamError != null) ctx.Error(steamError);
+            return;
+          }
           string error = TinyMultiplayerMod.Join(ctx.Arg(0), ctx.Arg(1));
           if (error != null) ctx.Error(error);
         }

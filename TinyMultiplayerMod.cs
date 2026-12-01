@@ -26,6 +26,10 @@ namespace TinyMultiplayer
     private static string _portText, _lastProblem, _lanIp;
     private static string _password = ""; // kept for this run only, not in the preferences file
     private static string _joinedAddress, _joinedPassword; // what the last join used, for reconnecting
+    private static ulong _joinedSteamId;                   // non-zero when the last join was over Steam
+    private static bool _hostingSteam;
+    private static System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<ulong, string>> _steamFriends;
+    private static float _nextFriendPoll;
     private static bool _wasPlaying;
     private static float _reconnectUntil, _nextReconnect; // realtime; 0 = not reconnecting
     private const float ReconnectSeconds = 60f, ReconnectEvery = 5f;
@@ -63,12 +67,14 @@ namespace TinyMultiplayer
       VersionDisplay.Add("TinyMultiplayer", $"{Info.Version} (protocol {Protocol.Version})");
       MpCommands.RegisterAll();
       Presence.Init();
+      ModNetBridge.Install(Session);
     }
 
     public override void OnUpdate()
     {
       if (!_compatWritten && Content.IsBuilt) WriteCompat();
       if (Session.State != SessionState.Offline) Presence.SendLocal(Session);
+      if (SteamTransport.Active) SteamTransport.Tick(); // Steam's callbacks, sends and receives
       Session.Update();
       if (Session.State == SessionState.Hosting) WorldSync.HostTick(Session);
       else if (Session.State == SessionState.Connected)
@@ -103,7 +109,7 @@ namespace TinyMultiplayer
       if (now > _reconnectUntil) { _reconnectUntil = 0f; Log($"Gave up rejoining {_joinedAddress}.", true); return; }
       if (now < _nextReconnect || FarmTransfer.CantJoinReason() != null) return; // still on the way back to the main menu
       _nextReconnect = now + ReconnectEvery;
-      Report(Join(_joinedAddress, _joinedPassword));
+      Report(_joinedSteamId != 0 ? JoinSteam(_joinedSteamId, _joinedPassword) : Join(_joinedAddress, _joinedPassword));
     }
 
     public static bool Reconnecting => _reconnectUntil != 0f;
@@ -206,6 +212,7 @@ namespace TinyMultiplayer
       try { Session.Host(port, Name); }
       catch (SocketException e) { return $"Can't host on port {port}: {e.Message}"; }
       catch (InvalidOperationException e) { return e.Message; }
+      _hostingSteam = false;
       _port.Value = port;
       _lanIp = LanIp();
       _lastProblem = null;
@@ -227,6 +234,42 @@ namespace TinyMultiplayer
       _address.Value = address.Trim();
       _joinedAddress = address.Trim();
       _joinedPassword = password;
+      _joinedSteamId = 0;
+      _lastProblem = null;
+      return null;
+    }
+
+    /// <summary>Hosts over Steam P2P: Steam friends see you in their Multiplayer menu. Returns an error message or null.</summary>
+    public static string HostSteam(string password)
+    {
+      string error = SteamTransport.Init();
+      if (error != null) return error;
+      Session.ContentIds = FarmTransfer.ContentIds();
+      Session.Password = password ?? "";
+      WorldSync.Reset();
+      ActionSync.Reset();
+      try { Session.Host(SteamTransport.Listen(), Name, "Steam"); }
+      catch (InvalidOperationException e) { return e.Message; }
+      _hostingSteam = true;
+      _lastProblem = null;
+      return null;
+    }
+
+    /// <summary>Joins a host over Steam P2P by Steam ID. Returns an error message or null.</summary>
+    public static string JoinSteam(ulong steamId, string password)
+    {
+      string cant = FarmTransfer.CantJoinReason() ?? SteamTransport.Init();
+      if (cant != null) return cant;
+      Session.ContentIds = FarmTransfer.ContentIds();
+      Session.Password = password ?? "";
+      WorldSync.Reset();
+      ActionSync.Reset();
+      string who = _steamFriends?.FirstOrDefault(f => f.Key == steamId).Value;
+      try { Session.Join(SteamTransport.Connect(steamId), string.IsNullOrEmpty(who) ? $"Steam {steamId}" : who, Name); }
+      catch (InvalidOperationException e) { return e.Message; }
+      _joinedAddress = string.IsNullOrEmpty(who) ? $"Steam {steamId}" : who;
+      _joinedPassword = password;
+      _joinedSteamId = steamId;
       _lastProblem = null;
       return null;
     }
@@ -245,7 +288,8 @@ namespace TinyMultiplayer
       catch { return null; }
     }
 
-    public static string HostAddressText => _lanIp != null ? $"{_lanIp}:{Session.Port}" : $"port {Session.Port}";
+    public static string HostAddressText => _hostingSteam ? $"Steam (friends join from their Multiplayer menu; Steam ID {SteamTransport.MySteamId})"
+      : _lanIp != null ? $"{_lanIp}:{Session.Port}" : $"port {Session.Port}";
 
     // ---------------- menu ----------------
 
@@ -283,6 +327,7 @@ namespace TinyMultiplayer
             if (GUILayout.Button("Host"))
               Report(int.TryParse(_portText, out int port) ? Host(port, _password) : "Port must be a number.");
             GUILayout.EndHorizontal();
+            if (GUILayout.Button("Host on Steam")) Report(HostSteam(_password));
           }
           else if (!FarmTransfer.InFarm)
           {
@@ -292,6 +337,7 @@ namespace TinyMultiplayer
             if (GUILayout.Button("Join", fit))
               Report(Join(_address.Value, _password));
             GUILayout.EndHorizontal();
+            DrawSteamFriends();
           }
 
           if (_lastProblem != null) GUILayout.Label(_lastProblem, TinyUI.SmallLabel);
@@ -322,6 +368,25 @@ namespace TinyMultiplayer
           if (GUILayout.Button(Session.State == SessionState.Hosting ? "Stop Hosting" : "Leave"))
             Session.Stop();
           break;
+      }
+    }
+
+    /// <summary>Steam friends in Tiny Terraces, each with a Join button (polled every 5 s while the menu shows).</summary>
+    private static void DrawSteamFriends()
+    {
+      if (Time.realtimeSinceStartup >= _nextFriendPoll)
+      {
+        _nextFriendPoll = Time.realtimeSinceStartup + 5f;
+        _steamFriends = SteamTransport.Init() == null ? SteamTransport.FriendsInGame() : null;
+      }
+      if (_steamFriends == null) return;
+      GUILayout.Label(_steamFriends.Count == 0 ? "No Steam friends in Tiny Terraces right now." : "Steam friends in Tiny Terraces:", TinyUI.SmallLabel);
+      foreach (var f in _steamFriends)
+      {
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(Protocol.CleanName(f.Value));
+        if (GUILayout.Button("Join", GUILayout.ExpandWidth(false))) Report(JoinSteam(f.Key, _password));
+        GUILayout.EndHorizontal();
       }
     }
 

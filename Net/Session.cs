@@ -27,11 +27,13 @@ namespace TinyMultiplayer.Net
     public byte Id;
     public string Name;
     public int PingMs;
-    internal Connection Conn;      // host side only
+    internal IConnection Conn;     // host side only
     internal bool Welcomed;
     /// <summary>Host side: the client has loaded the farm and gets World messages.</summary>
     public bool Ready;
     internal double OpenedAt, LastHeard, NextChatAt;
+    internal double ModDataWindowEnd; // host side: ModData rate limit, per second
+    internal int ModDataInWindow;
   }
 
   /// <summary>
@@ -46,14 +48,14 @@ namespace TinyMultiplayer.Net
     private double Now => _clock.Elapsed.TotalSeconds;
 
     // Host
-    private TcpListener _listener;
-    private readonly ConcurrentQueue<TcpClient> _accepted = new ConcurrentQueue<TcpClient>();
+    private IListener _listener;
     private readonly List<Player> _clients = new List<Player>();
     private double _nextTick;
     private bool _cursorsChanged;
 
     // Client
-    private Connection _host;
+    private IConnection _host;
+    private bool _helloSent;
     private double _hostLastHeard;
     private object _joinAttempt; // identifies the current connect thread, so a cancelled one's result is dropped
     private TcpClient _joined;
@@ -115,6 +117,24 @@ namespace TinyMultiplayer.Net
       ChatReceived?.Invoke(id, text);
     }
 
+    /// <summary>Other mods' data from another player (never the local one's own): from id, channel, bytes.</summary>
+    public Action<byte, string, byte[]> ModDataReceived;
+
+    /// <summary>Sends other mods' data to every other player (TinyLib.Api.ModNet). Dropped if over the limits.</summary>
+    public void SendModData(string channel, byte[] data)
+    {
+      if (!Protocol.ValidModData(channel, data)) return;
+      if (State == SessionState.Hosting) BroadcastModData(0, channel, data);
+      else if (State == SessionState.Connected) _host.Send(Protocol.Frame(Msg.ModData, w => Protocol.WriteModData(w, channel, data)));
+    }
+
+    private void BroadcastModData(byte from, string channel, byte[] data)
+    {
+      var frame = Protocol.Frame(Msg.ModData, w => { w.Write(from); Protocol.WriteModData(w, channel, data); });
+      foreach (var c in _clients) if (c.Welcomed && c.Id != from) c.Conn.Send(frame);
+      if (from != 0) ModDataReceived?.Invoke(from, channel, data);
+    }
+
     /// <summary>Host: the save file to send a joiner. Throw InvalidOperationException with a reason the joiner can read to refuse. Null: send nothing.</summary>
     public Func<byte[]> MakeSnapshot;
     /// <summary>Client: the host's whole save file has arrived.</summary>
@@ -169,33 +189,27 @@ namespace TinyMultiplayer.Net
 
     public Session(string modVersion) { _modVersion = modVersion ?? "?"; }
 
-    /// <summary>Starts listening. Throws SocketException if the port can't be used.</summary>
+    /// <summary>Starts listening on a TCP port. Throws SocketException if the port can't be used.</summary>
     public void Host(int port, string name)
     {
       if (State != SessionState.Offline) throw new InvalidOperationException("Already in a session: stop it first.");
-      LocalName = Protocol.CleanName(name);
-      _listener = new TcpListener(IPAddress.IPv6Any, port);
-      try { _listener.Server.DualMode = true; _listener.Start(); } // IPv6 and IPv4 joiners on one socket
-      catch (Exception e) when (e is SocketException || e is NotSupportedException)
-      {
-        _listener.Stop();
-        _listener = new TcpListener(IPAddress.Any, port); // no IPv6 here (e.g. under some Wine setups): IPv4 only
-        _listener.Start();
-      }
-      Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-      var listener = _listener;
-      new Thread(() =>
-      {
-        try { while (true) _accepted.Enqueue(listener.AcceptTcpClient()); }
-        catch { } // the listener was stopped
-      }) { IsBackground = true, Name = "TinyMultiplayer accept" }.Start();
+      var tcp = new TcpListenerTransport(port);
+      Port = tcp.Port;
+      Host(tcp, name, $"port {Port}");
+    }
 
+    /// <summary>Starts hosting on any transport (Steam: SteamTransport.Listen).</summary>
+    public void Host(IListener listener, string name, string where)
+    {
+      if (State != SessionState.Offline) throw new InvalidOperationException("Already in a session: stop it first.");
+      LocalName = Protocol.CleanName(name);
+      _listener = listener;
       LocalId = 0;
       Players = new List<Player> { new Player { Id = 0, Name = LocalName } };
       State = SessionState.Hosting;
       _nextTick = Now;
       _cursorDirty = true;
-      Log($"Hosting on port {Port}.", false);
+      Log($"Hosting on {where}.", false);
     }
 
     /// <summary>Starts connecting in the background; Update finishes the join.</summary>
@@ -209,6 +223,8 @@ namespace TinyMultiplayer.Net
       _snapshot = null;
       _snapshotGot = 0;
       _sentReady = false;
+      _helloSent = false;
+      _host = null;
       var attempt = new object();
       _joinAttempt = attempt;
       _joined = null;
@@ -238,6 +254,24 @@ namespace TinyMultiplayer.Net
       Log($"Connecting to {Target}...", false);
     }
 
+    /// <summary>Joins over a connection that is already opening (Steam: SteamTransport.Connect); <paramref name="target"/> names it in logs.</summary>
+    public void Join(IConnection connection, string target, string name)
+    {
+      if (State != SessionState.Offline) throw new InvalidOperationException("Already in a session: stop it first.");
+      LocalName = Protocol.CleanName(name);
+      Target = target;
+      State = SessionState.Connecting;
+      _cursorDirty = true;
+      _snapshot = null;
+      _snapshotGot = 0;
+      _sentReady = false;
+      _helloSent = false;
+      _joinAttempt = null;
+      _host = connection;
+      _hostLastHeard = Now;
+      Log($"Connecting to {Target}...", false);
+    }
+
     public void Stop(string reason = "stopped")
     {
       if (State != SessionState.Offline) LastEnd = SessionEnd.Stopped;
@@ -245,7 +279,6 @@ namespace TinyMultiplayer.Net
       {
         case SessionState.Hosting:
           _listener.Stop();
-          while (_accepted.TryDequeue(out var tcp)) tcp.Close();
           foreach (var c in _clients) { c.Conn.Send(Protocol.Frame(Msg.Reject, w => w.Write("The host stopped the game."))); c.Conn.Close(reason); }
           _clients.Clear();
           Log("Stopped hosting.", false);
@@ -276,11 +309,8 @@ namespace TinyMultiplayer.Net
     private void UpdateHost()
     {
       double now = Now;
-      while (_accepted.TryDequeue(out var tcp))
+      while (_listener.TryAccept(out var conn))
       {
-        Connection conn;
-        try { conn = new Connection(tcp); }
-        catch (Exception e) { tcp.Close(); Log($"Incoming connection failed: {e.Message}", true); continue; }
         if (_clients.Count >= Protocol.MaxClients + 4) { conn.Abort("too many connections"); continue; } // flood guard; the real "full" check is at Hello
         _clients.Add(new Player { Conn = conn, OpenedAt = now, LastHeard = now, Name = conn.Remote });
       }
@@ -427,6 +457,11 @@ namespace TinyMultiplayer.Net
           string text = Protocol.CleanChat(r.ReadString());
           if (text.Length > 0 && Now >= c.NextChatAt) { c.NextChatAt = Now + Protocol.ChatInterval; BroadcastChat(c.Id, text); }
           break;
+        case Msg.ModData:
+          if (!Protocol.ReadModData(r, out string channel, out byte[] modData)) { c.Conn.Abort("broken mod data"); break; }
+          if (Now >= c.ModDataWindowEnd) { c.ModDataWindowEnd = Now + 1; c.ModDataInWindow = 0; }
+          if (++c.ModDataInWindow <= Protocol.MaxModDataPerSecond) BroadcastModData(c.Id, channel, modData);
+          break;
         case Msg.Cursor:
           bool visible = r.ReadBoolean();
           float x = r.ReadSingle(), y = r.ReadSingle();
@@ -440,7 +475,7 @@ namespace TinyMultiplayer.Net
       }
     }
 
-    private static void SendSnapshot(Connection conn, byte[] snapshot)
+    private static void SendSnapshot(IConnection conn, byte[] snapshot)
     {
       for (int offset = 0; offset < snapshot.Length; offset += Protocol.SnapshotChunk)
       {
@@ -449,7 +484,7 @@ namespace TinyMultiplayer.Net
       }
     }
 
-    private void Refuse(Connection conn, string reason)
+    private void Refuse(IConnection conn, string reason)
     {
       conn.Send(Protocol.Frame(Msg.Reject, w => w.Write(reason)));
       conn.Close("refused");
@@ -469,6 +504,10 @@ namespace TinyMultiplayer.Net
         if (tcp == null) return; // still connecting
         _host = new Connection(tcp);
         _hostLastHeard = now;
+      }
+      if (!_helloSent)
+      {
+        _helloSent = true;
         var ids = ContentIds.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
         _host.Send(Protocol.Frame(Msg.Hello, w =>
         {
@@ -563,6 +602,11 @@ namespace TinyMultiplayer.Net
           byte from = r.ReadByte();
           string line = Protocol.CleanChat(r.ReadString());
           if (line.Length > 0) ChatReceived?.Invoke(from, line);
+          break;
+        case Msg.ModData:
+          byte modFrom = r.ReadByte();
+          if (!Protocol.ReadModData(r, out string modChannel, out byte[] modBytes)) { _host.Abort("the host sent broken mod data"); break; }
+          if (modFrom != LocalId) ModDataReceived?.Invoke(modFrom, modChannel, modBytes);
           break;
         case Msg.Ping:
           var pong = (byte[])payload.Clone();

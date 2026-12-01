@@ -35,13 +35,16 @@ namespace TinyMultiplayer.Net
     Action = 12,
     /// <summary>client → host: string text. host → all: byte player id, string text (the sender gets its own back).</summary>
     Chat = 13,
+    /// <summary>client → host: string channel, int length, bytes. host → all others: byte from id, string channel, int length, bytes.
+    /// Other mods' data (TinyLib.Api.ModNet), relayed unread.</summary>
+    ModData = 14,
   }
 
   /// <summary>Wire format and limits. No Unity or MelonLoader here, so Tools/MpCli.cs can use it under plain mono.</summary>
   public static class Protocol
   {
     /// <summary>Bump on any change to the messages. Host and client must match.</summary>
-    public const ushort Version = 17;
+    public const ushort Version = 18;
     public const int DefaultPort = 7777;
     /// <summary>Largest frame either side accepts (the step 2 save snapshot is sent in 256 KB chunks).</summary>
     public const int MaxFrame = 1 << 20;
@@ -50,6 +53,8 @@ namespace TinyMultiplayer.Net
     public const int MaxChatLength = 200;
     /// <summary>Seconds a client must wait between chat lines (the host drops faster ones).</summary>
     public const double ChatInterval = 0.25;
+    /// <summary>ModData limits: channel name length, bytes per message, messages per second per player (more are dropped).</summary>
+    public const int MaxModChannel = 32, MaxModData = 1024, MaxModDataPerSecond = 30;
     /// <summary>Seconds a new connection gets to send Hello.</summary>
     public const double HandshakeTimeout = 10;
     /// <summary>Seconds without any message before a peer counts as gone.</summary>
@@ -134,6 +139,23 @@ namespace TinyMultiplayer.Net
     {
       string s = Clean(name, MaxNameLength);
       return s.Length == 0 ? "Player" : s;
+    }
+
+    /// <summary>Whether a ModData channel and payload are within the limits.</summary>
+    public static bool ValidModData(string channel, byte[] data) =>
+      !string.IsNullOrEmpty(channel) && channel.Length <= MaxModChannel && data != null && data.Length <= MaxModData;
+
+    internal static void WriteModData(BinaryWriter w, string channel, byte[] data) { w.Write(channel); w.Write(data.Length); w.Write(data); }
+
+    /// <summary>Reads what WriteModData wrote; false when it breaks the limits.</summary>
+    internal static bool ReadModData(BinaryReader r, out string channel, out byte[] data)
+    {
+      channel = r.ReadString();
+      int length = r.ReadInt32();
+      data = null;
+      if (length < 0 || length > MaxModData) return false;
+      data = r.ReadBytes(length);
+      return data.Length == length && ValidModData(channel, data);
     }
 
     /// <summary>Chat lines get the same treatment as names, with a longer cap. "" means don't send it.</summary>

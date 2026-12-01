@@ -6,12 +6,85 @@ using System.Threading;
 
 namespace TinyMultiplayer.Net
 {
+  /// <summary>One connection to a peer, whatever carries it (TCP here, Steam in SteamTransport.cs). Used from one thread.</summary>
+  public interface IConnection
+  {
+    /// <summary>Who is on the other end, for logs.</summary>
+    string Remote { get; }
+    bool IsClosed { get; }
+    string CloseReason { get; }
+    /// <summary>We called Close or Abort: stop reading.</summary>
+    bool Dropped { get; }
+    /// <summary>Queues a whole frame (Protocol.Frame: length prefix, type byte, fields).</summary>
+    void Send(byte[] frame);
+    /// <summary>Next received payload (type byte + fields, without the length).</summary>
+    bool TryReceive(out byte[] payload);
+    /// <summary>Closes after what's queued has been sent (so a Reject still arrives).</summary>
+    void Close(string reason);
+    /// <summary>Closes now, dropping anything not yet sent.</summary>
+    void Abort(string reason);
+  }
+
+  /// <summary>Incoming connections for a host.</summary>
+  public interface IListener
+  {
+    bool TryAccept(out IConnection connection);
+    void Stop();
+  }
+
+  /// <summary>A TCP port: an accept thread queues clients, the host's Update wraps them.</summary>
+  public sealed class TcpListenerTransport : IListener
+  {
+    private readonly System.Net.Sockets.TcpListener _listener;
+    private readonly ConcurrentQueue<TcpClient> _accepted = new ConcurrentQueue<TcpClient>();
+
+    /// <summary>The port being listened on (the real one when asked for port 0).</summary>
+    public int Port { get; }
+
+    /// <summary>Listens on IPv6 and IPv4 when it can, else IPv4 only. Throws SocketException if the port can't be used.</summary>
+    public TcpListenerTransport(int port)
+    {
+      _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.IPv6Any, port);
+      try { _listener.Server.DualMode = true; _listener.Start(); } // IPv6 and IPv4 joiners on one socket
+      catch (Exception e) when (e is SocketException || e is NotSupportedException)
+      {
+        _listener.Stop();
+        _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, port); // no IPv6 here (e.g. under some Wine setups)
+        _listener.Start();
+      }
+      Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+      var listener = _listener;
+      new Thread(() =>
+      {
+        try { while (true) _accepted.Enqueue(listener.AcceptTcpClient()); }
+        catch { } // the listener was stopped
+      }) { IsBackground = true, Name = "TinyMultiplayer accept" }.Start();
+    }
+
+    public bool TryAccept(out IConnection connection)
+    {
+      connection = null;
+      while (_accepted.TryDequeue(out var tcp))
+      {
+        try { connection = new Connection(tcp); return true; }
+        catch (Exception) { tcp.Close(); } // gone before it could be set up
+      }
+      return false;
+    }
+
+    public void Stop()
+    {
+      _listener.Stop();
+      while (_accepted.TryDequeue(out var tcp)) tcp.Close();
+    }
+  }
+
   /// <summary>
   /// One TCP connection. A reader thread splits incoming frames into a queue, and a writer thread
   /// sends queued frames, so the game's main thread never waits on the network. Not thread-safe
   /// beyond that: call it from one thread (the main thread in the game).
   /// </summary>
-  public sealed class Connection
+  public sealed class Connection : IConnection
   {
     private readonly TcpClient _tcp;
     private readonly NetworkStream _stream;

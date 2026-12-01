@@ -200,6 +200,31 @@ public static class MpCli
     host.Trace = false;
     Check(log.ToString().Contains("Pong") && clients[0].Players.Count == 4, "ping/pong");
 
+    // ModData: relayed unread to every other player with the sender's id, never back to the sender;
+    // over-size data isn't sent; more than MaxModDataPerSecond from one client in a second is dropped.
+    var modGot = new List<string>[4];
+    for (int i = 0; i < 4; i++) modGot[i] = new List<string>();
+    host.ModDataReceived = (id, ch, d) => modGot[0].Add(id + ":" + ch + ":" + d.Length);
+    for (int i = 0; i < 3; i++) { int k = i + 1; clients[i].ModDataReceived = (id, ch, d) => modGot[k].Add(id + ":" + ch + ":" + d.Length); }
+    byte sender = clients[0].LocalId;
+    clients[0].SendModData("Test/pos", new byte[10]);
+    host.SendModData("Test/pos", new byte[3]);
+    clients[1].SendModData("Test/big", new byte[Protocol.MaxModData + 1]); // over the limit: not sent
+    clients[1].SendModData(new string('x', Protocol.MaxModChannel + 1), new byte[1]); // channel too long: not sent
+    Pump(() => modGot[0].Count >= 1 && modGot[2].Count >= 2 && modGot[3].Count >= 2 && modGot[1].Count >= 1, host, clients);
+    Pump(() => false, host, clients, 0.2);
+    string fromClient = sender + ":Test/pos:10", fromHost = "0:Test/pos:3";
+    Check(modGot[0].SequenceEqual(new[] { fromClient }), "host gets a client's mod data: " + string.Join(",", modGot[0]));
+    Check(modGot[1].SequenceEqual(new[] { fromHost }), "the sender doesn't get its own back: " + string.Join(",", modGot[1]));
+    Check(modGot[2].Contains(fromClient) && modGot[2].Contains(fromHost) && modGot[3].Count == 2, "other clients get both: " + string.Join(",", modGot[2]));
+    for (int i = 0; i < 4; i++) modGot[i].Clear();
+    Pump(() => false, host, clients, 1.05); // a fresh rate-limit window: the messages above count in the last one
+    for (int i = 0; i < Protocol.MaxModDataPerSecond + 10; i++) clients[0].SendModData("Test/flood", new byte[1]);
+    Pump(() => false, host, clients, 0.3);
+    Check(modGot[0].Count == Protocol.MaxModDataPerSecond && modGot[2].Count == Protocol.MaxModDataPerSecond, $"mod data flood capped at {Protocol.MaxModDataPerSecond}/s: host modGot {modGot[0].Count}");
+    host.ModDataReceived = null;
+    foreach (var c in clients) c.ModDataReceived = null;
+
 
     // Cursors: a client's goes to the host and the others; the host's to everyone; hiding removes it; junk is dropped.
     byte c1 = clients[0].LocalId;
@@ -273,6 +298,33 @@ public static class MpCli
     Pump(() => nobody.State == SessionState.Offline, null, new[] { nobody });
     Check(nobody.State == SessionState.Offline && log.ToString().Contains("Couldn't connect"), "connect failure reported");
     Check(nobody.LastEnd == SessionEnd.Lost && clients[0].LastEnd == SessionEnd.Refused, "no connection counts as lost, the host stopping as refused");
+
+    // Steam framing: a frame bigger than Steam's message limit goes in pieces and comes back whole.
+    var bigFrame = Protocol.Frame(Msg.World, w => w.Write(new byte[SteamFraming.MaxPiece * 2 + 5]));
+    var pieces = SteamFraming.Split(bigFrame);
+    var framing = new SteamFraming();
+    byte[] joined = null;
+    foreach (var piece in pieces) joined = framing.Add(piece) ?? joined;
+    Check(pieces.Count == 3 && pieces.All(x => x.Length <= SteamFraming.MaxPiece + 1) && joined != null && joined.SequenceEqual(bigFrame.Skip(4))
+          && SteamFraming.Split(Protocol.Frame(Msg.Ready)).Count == 1, "Steam framing: split under the limit, joined back whole");
+    bool junkRefused; try { new SteamFraming().Add(new byte[] { 7, 1 }); junkRefused = false; } catch (InvalidDataException) { junkRefused = true; }
+    Check(junkRefused, "Steam framing: a bad piece is refused");
+
+    // Any transport: a host and a joiner over an in-memory pair, through Host(IListener) and Join(IConnection) as Steam uses them.
+    var memListener = new MemListener();
+    var memHost = Make("memhost");
+    memHost.MakeSnapshot = () => new byte[] { 1, 2, 3 };
+    memHost.Host(memListener, "MemHost", "memory");
+    var memJoiner = Make("memjoin");
+    bool memFarm = false;
+    memJoiner.SnapshotReceived = f => memFarm = f.Length == 3;
+    memJoiner.Join(memListener.Connect(), "memory", "MemJoin");
+    Pump(() => memJoiner.State == SessionState.Connected && memFarm && memHost.Players.Count == 2, memHost, new[] { memJoiner });
+    Check(memJoiner.State == SessionState.Connected && memFarm && memHost.Players.Count == 2, "a session over another transport (as Steam): joined, got the farm");
+    memJoiner.Stop();
+    Pump(() => memHost.Players.Count == 1, memHost, new Session[0]);
+    Check(memHost.Players.Count == 1, "leaving over another transport is seen");
+    memHost.Stop();
 
     if (_failures > 0) Console.WriteLine(log);
     Console.WriteLine(_failures == 0 ? "All checks passed." : $"{_failures} check(s) failed.");
@@ -585,6 +637,36 @@ public static class MpCli
     var task = System.Threading.Tasks.Task.Run(check);
     Pump(() => task.IsCompleted, host, clients);
     return task.Result;
+  }
+
+  // An in-memory connection pair, standing in for Steam.
+  private sealed class MemConnection : IConnection
+  {
+    public MemConnection Other;
+    private readonly Queue<byte[]> _inbox = new Queue<byte[]>();
+    private string _reason;
+    public string Remote => "memory";
+    public bool IsClosed => _reason != null && _inbox.Count == 0;
+    public string CloseReason => _reason;
+    public bool Dropped { get; private set; }
+    public void Send(byte[] frame) { if (_reason == null && Other._reason == null) Other._inbox.Enqueue(frame.Skip(4).ToArray()); }
+    public bool TryReceive(out byte[] payload) { payload = _inbox.Count > 0 ? _inbox.Dequeue() : null; return payload != null; }
+    public void Close(string reason) { Dropped = true; End(reason); }
+    public void Abort(string reason) { Dropped = true; End(reason); }
+    private void End(string reason) { if (_reason == null) _reason = reason; if (Other._reason == null) Other._reason = "connection closed"; }
+  }
+
+  private sealed class MemListener : IListener
+  {
+    private readonly Queue<IConnection> _waiting = new Queue<IConnection>();
+    public IConnection Connect()
+    {
+      var a = new MemConnection(); var b = new MemConnection { Other = a }; a.Other = b;
+      _waiting.Enqueue(b);
+      return a;
+    }
+    public bool TryAccept(out IConnection c) { c = _waiting.Count > 0 ? _waiting.Dequeue() : null; return c != null; }
+    public void Stop() { }
   }
 
   private static void Check(bool ok, string what)

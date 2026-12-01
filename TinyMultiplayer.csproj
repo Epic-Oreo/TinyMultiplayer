@@ -96,6 +96,7 @@
     <Compile Include="TinyMultiplayerMod.cs" />
     <Compile Include="MpCommands.cs" />
     <Compile Include="Presence.cs" />
+    <Compile Include="ModNetBridge.cs" />
     <Compile Include="FarmTransfer.cs" />
     <Compile Include="WorldSync.cs" />
     <Compile Include="CopyLock.cs" />
@@ -111,6 +112,7 @@
     <Compile Include="Net\Connection.cs" />
     <Compile Include="Net\Protocol.cs" />
     <Compile Include="Net\Session.cs" />
+    <Compile Include="Net\SteamTransport.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
