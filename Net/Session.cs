@@ -278,9 +278,9 @@ namespace TinyMultiplayer.Net
       switch (State)
       {
         case SessionState.Hosting:
-          _listener.Stop();
           foreach (var c in _clients) { c.Conn.Send(Protocol.Frame(Msg.Reject, w => w.Write("The host stopped the game."))); c.Conn.Close(reason); }
           _clients.Clear();
+          _listener.Stop(); // last: closing Steam's listen socket cuts its connections off
           Log("Stopped hosting.", false);
           break;
         case SessionState.Connecting:

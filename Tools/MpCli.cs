@@ -324,7 +324,12 @@ public static class MpCli
     memJoiner.Stop();
     Pump(() => memHost.Players.Count == 1, memHost, new Session[0]);
     Check(memHost.Players.Count == 1, "leaving over another transport is seen");
+    var memLast = Make("memlast");
+    memLast.Join(memListener.Connect(), "memory", "MemLast");
+    Pump(() => memLast.State == SessionState.Connected, memHost, new[] { memLast });
     memHost.Stop();
+    Pump(() => memLast.State == SessionState.Offline, null, new[] { memLast });
+    Check(memLast.LastEnd == SessionEnd.Refused && log.ToString().Contains("memlast: ! memory: The host stopped the game."), "the reason arrives when stopping the listener cuts off open connections (as Steam)");
 
     if (_failures > 0) Console.WriteLine(log);
     Console.WriteLine(_failures == 0 ? "All checks passed." : $"{_failures} check(s) failed.");
@@ -661,14 +666,16 @@ public static class MpCli
   private sealed class MemListener : IListener
   {
     private readonly Queue<IConnection> _waiting = new Queue<IConnection>();
+    private readonly List<IConnection> _all = new List<IConnection>();
     public IConnection Connect()
     {
       var a = new MemConnection(); var b = new MemConnection { Other = a }; a.Other = b;
       _waiting.Enqueue(b);
+      _all.Add(b);
       return a;
     }
     public bool TryAccept(out IConnection c) { c = _waiting.Count > 0 ? _waiting.Dequeue() : null; return c != null; }
-    public void Stop() { }
+    public void Stop() { foreach (var c in _all) c.Abort("listen socket closed"); }
   }
 
   private static void Check(bool ok, string what)

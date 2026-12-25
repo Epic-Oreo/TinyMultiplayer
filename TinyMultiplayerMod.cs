@@ -150,7 +150,13 @@ namespace TinyMultiplayer
       _wasOnCopy = onCopy;
     }
 
-    public override void OnApplicationQuit() => Session.Stop("quit");
+    public override void OnApplicationQuit()
+    {
+      if (Session.State == SessionState.Offline) return;
+      Session.Stop("quit");
+      if (SteamTransport.Active) SteamTransport.Tick(); // no update comes after this: hand Steam the goodbye now
+      System.Threading.Thread.Sleep(200); // the network threads end with the game: let them send it
+    }
 
     private static void OnChat(byte id, string text)
     {
