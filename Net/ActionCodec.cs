@@ -27,8 +27,8 @@ namespace TinyMultiplayer.Net
     Sell = 9,
     /// <summary>Put down a picked-up worker: X = index in Manager.littleGuys, (X2, Y2) = position in 1/100 tiles.</summary>
     DropGuy = 10,
-    /// <summary>A building menu's state: tile (X, Y), Item = component type name. Production buildings: X2 = recipe index,
-    /// Y2 = amount * 2 + 1 if infinite, Flag = producing. AutoSeeder: Flag = paused.</summary>
+    /// <summary>A building menu's state: tile (X, Y), Item = component type name. Production buildings: Recipe = the selected recipe's id
+    /// (BuildingMenus.RecipeId; "" for none), Y2 = amount * 2 + 1 if infinite, Flag = producing. AutoSeeder: Flag = paused.</summary>
     BuildingMenu = 11,
     /// <summary>The workers' task priority: Item = the drag-list ids in order, comma separated.</summary>
     TaskOrder = 12,
@@ -60,6 +60,7 @@ namespace TinyMultiplayer.Net
     public int X, Y, X2, Y2;
     public string Item;
     public bool Flag;
+    public string Recipe;
   }
 
   public static class ActionCodec
@@ -76,7 +77,7 @@ namespace TinyMultiplayer.Net
       w.Write((byte)actions.Count);
       foreach (var a in actions)
       {
-        w.Write((byte)a.Kind); w.Write(a.X); w.Write(a.Y); w.Write(a.X2); w.Write(a.Y2); w.Write(a.Item ?? ""); w.Write(a.Flag);
+        w.Write((byte)a.Kind); w.Write(a.X); w.Write(a.Y); w.Write(a.X2); w.Write(a.Y2); w.Write(a.Item ?? ""); w.Write(a.Flag); w.Write(a.Recipe ?? "");
       }
       w.Flush();
       return ms.ToArray();
@@ -91,11 +92,11 @@ namespace TinyMultiplayer.Net
       var list = new List<PlayerAction>(count);
       for (int i = 0; i < count; i++)
       {
-        var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean() };
+        var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean(), Recipe = r.ReadString() };
         if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.CreatureFound) throw new InvalidDataException("unknown action " + (byte)a.Kind);
         bool area = a.Kind == ActionKind.AreaPlant || a.Kind == ActionKind.Mark;
         if (area && (Math.Abs((long)a.X2 - a.X) >= MaxRectSide || Math.Abs((long)a.Y2 - a.Y) >= MaxRectSide)) throw new InvalidDataException("area too big");
-        if (a.Item.Length > 200) throw new InvalidDataException("item id too long");
+        if (a.Item.Length > 200 || a.Recipe.Length > 200) throw new InvalidDataException("item id too long");
         list.Add(a);
       }
       return list;

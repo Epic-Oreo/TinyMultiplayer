@@ -44,7 +44,7 @@ namespace TinyMultiplayer.Net
   public static class Protocol
   {
     /// <summary>Bump on any change to the messages. Host and client must match.</summary>
-    public const ushort Version = 18;
+    public const ushort Version = 19;
     public const int DefaultPort = 7777;
     /// <summary>Largest frame either side accepts (the step 2 save snapshot is sent in 256 KB chunks).</summary>
     public const int MaxFrame = 1 << 20;

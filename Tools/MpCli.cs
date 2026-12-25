@@ -441,8 +441,10 @@ public static class MpCli
       new PlayerAction { Kind = ActionKind.TaskOrder, Item = "3,0,2,1" },
       new PlayerAction { Kind = ActionKind.HiveUpgrade, X = 4, Y = 7, X2 = 1, Y2 = 0 } }));
     Check(order[0].Kind == ActionKind.TaskOrder && order[0].Item == "3,0,2,1" && order[1].Kind == ActionKind.HiveUpgrade && order[1].X2 == 1 && order[1].Y == 7, "task order and hive upgrade round trip");
-    var menu = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, X = 5, Y = -2, X2 = 3, Y2 = 99 * 2 + 1, Item = "CookingPot", Flag = true } }));
-    Check(menu[0].Kind == ActionKind.BuildingMenu && menu[0].Y2 == 199 && menu[0].Item == "CookingPot" && menu[0].Flag, "building menu round trip");
+    var menu = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, X = 5, Y = -2, Y2 = 99 * 2 + 1, Item = "CookingPot", Flag = true, Recipe = "Pack.soup" }, new PlayerAction { Kind = ActionKind.BuyLand, X = 6 } }));
+    Check(menu[0].Kind == ActionKind.BuildingMenu && menu[0].Y2 == 199 && menu[0].Item == "CookingPot" && menu[0].Flag && menu[0].Recipe == "Pack.soup"
+          && menu[1].X == 6 && menu[1].Recipe == "", "building menu round trip, recipe by id");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, Item = "Oven", Recipe = new string('x', 201) } }), "over-long recipe id refused");
     var drop = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.DropGuy, X = 3, X2 = 4550, Y2 = -1220 } }));
     Check(drop[0].X == 3 && drop[0].X2 == 4550 && drop[0].Y2 == -1220, "a worker drop far away isn't refused as a too-big area");
     Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.Mark, X = 0, X2 = ActionCodec.MaxRectSide } }), "oversized area refused");

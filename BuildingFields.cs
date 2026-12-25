@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -21,6 +22,7 @@ namespace TinyMultiplayer
       "timer", "juiceTime", "Filled", "producing", "wasProducing", "supplied",
       "playerSetItemProductionCount", "amountOfItemsToProduce", "currentlySelectedRecipe", "currentlyLockedRecipe", "produceInfinite",
       "internalProduce", "produceItemRef", "recipe", "lockedRecipe",
+      "selectedItem",                                                          // UsefulBarrel's recipe: the item that goes in
       "isProducing", "productionStartTime", "isHung",                           // BuildingRef
       "honeyFramesActive", "Lvl", "boostNearbyPlants", "paused", "tilesUnlocked", "currentCapacity",
     };
@@ -100,8 +102,10 @@ namespace TinyMultiplayer
       Refreshing = true;
       try
       {
-        var recipe = t.GetField("recipe", flags)?.GetValue(comp) as StoredRecipe;
-        var recipes = t.GetField("availableRecipes", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) as List<StoredRecipe>;
+        object recipe = t.GetField("recipe", flags)?.GetValue(comp);
+        if (comp is UsefulBarrel barrel) recipe = barrel.selectedItem; // its recipes are plain items
+        t.GetMethod("CheckRecipes", flags, null, Type.EmptyTypes, null)?.Invoke(comp, null); // the list may lack one just discovered
+        var recipes = t.GetField("availableRecipes", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) as IList;
         FieldInfo index = t.GetField("currentlySelectedRecipe", flags);
         int i = recipe != null && recipes != null ? recipes.IndexOf(recipe) : -1;
         if (i >= 0 && index != null) index.SetValue(comp, i);
