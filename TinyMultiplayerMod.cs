@@ -205,9 +205,13 @@ namespace TinyMultiplayer
       set => _name.Value = Protocol.CleanName(value);
     }
 
+    // Checked before anything is set up: starting again must not touch the running game's password, sync state or Steam sockets.
+    private const string InSession = "Already in a session: stop it first.";
+
     /// <summary>Returns an error message, or null when hosting started.</summary>
     public static string Host(int port, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       if (port < 1 || port > 65535) return "Port must be 1-65535.";
       Session.ContentIds = FarmTransfer.ContentIds();
       Session.Password = password ?? "";
@@ -226,6 +230,7 @@ namespace TinyMultiplayer
     /// <summary>Returns an error message, or null when connecting started.</summary>
     public static string Join(string address, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       if (!Protocol.TryParseAddress(address, out string host, out int port)) return $"Not an address: \"{address}\" (use ip or ip:port).";
       string cant = FarmTransfer.CantJoinReason();
       if (cant != null) return cant;
@@ -246,6 +251,7 @@ namespace TinyMultiplayer
     /// <summary>Hosts over Steam P2P: Steam friends see you in their Multiplayer menu. Returns an error message or null.</summary>
     public static string HostSteam(string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       string error = SteamTransport.Init();
       if (error != null) return error;
       Session.ContentIds = FarmTransfer.ContentIds();
@@ -262,6 +268,7 @@ namespace TinyMultiplayer
     /// <summary>Joins a host over Steam P2P by Steam ID. Returns an error message or null.</summary>
     public static string JoinSteam(ulong steamId, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       string cant = FarmTransfer.CantJoinReason() ?? SteamTransport.Init();
       if (cant != null) return cant;
       Session.ContentIds = FarmTransfer.ContentIds();
