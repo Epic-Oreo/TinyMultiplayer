@@ -67,6 +67,7 @@ namespace TinyMultiplayer
       TinyUI.AddMenuSection("Multiplayer", DrawMenu);
       VersionDisplay.Add("TinyMultiplayer", $"{Info.Version} (protocol {Protocol.Version})");
       MpCommands.RegisterAll();
+      Guide.Register();
       Presence.Init();
       ModNetBridge.Install(Session);
     }

@@ -94,6 +94,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="TinyMultiplayerMod.cs" />
+    <Compile Include="Guide.cs" />
     <Compile Include="MpCommands.cs" />
     <Compile Include="Presence.cs" />
     <Compile Include="ModNetBridge.cs" />
