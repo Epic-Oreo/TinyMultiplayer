@@ -20,7 +20,7 @@ namespace TinyMultiplayer
         "That address works for friends on your own network. To play over the internet, forward TCP port " + Protocol.DefaultPort +
         " on your router and send your public address, or have everyone use a VPN such as Tailscale.\n\n" +
         "Host on Steam lets Steam friends join from their own menu, but it hasn't been tested yet.\n\n" +
-        "Everyone needs the same game version and the same content mods. If something doesn't match, joining tells you what.");
+        "Everyone needs the same game version and the same content mods. If something doesn't match, joining tells you what.", "Apple Pie");
 
       TinyUI.AddGuidePage(Mod, "Joining a friend",
         "1. Stay on the title screen; don't load a farm.\n" +
@@ -28,7 +28,7 @@ namespace TinyMultiplayer
         "3. Set your name, and the password if the host has one.\n" +
         "4. Type the host's address and press Join.\n\n" +
         "You play on a copy of the host's farm. It's never saved on your computer, and your own farms aren't touched.\n\n" +
-        "To leave, press Leave or quit to the main menu. If the connection drops, the game tries to rejoin for a minute.");
+        "To leave, press Leave or quit to the main menu. If the connection drops, the game tries to rejoin for a minute.", "Cookie");
 
       TinyUI.AddGuidePage(Mod, "Playing together",
         "CHAT\n" +
@@ -45,7 +45,7 @@ namespace TinyMultiplayer
         "- /say <text>\n" +
         "- /mp: who is connected\n" +
         "- /mp stop: stop hosting, or leave\n" +
-        "- /mp name <name>: change your name");
+        "- /mp name <name>: change your name", "Tea");
     }
   }
 }
