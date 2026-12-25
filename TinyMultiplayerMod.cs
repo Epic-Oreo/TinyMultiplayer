@@ -36,6 +36,7 @@ namespace TinyMultiplayer
     private static bool _compatWritten, _wasOnCopy;
     /// <summary>Who was in the game last frame (id → name), to show joins and leaves; null until the first player list.</summary>
     private static System.Collections.Generic.Dictionary<byte, string> _knownPlayers;
+    private static System.Collections.Generic.List<Player> _playersSeen;
 
     public override void OnInitializeMelon()
     {
@@ -117,6 +118,9 @@ namespace TinyMultiplayer
     /// <summary>"Alex joined." / "Alex left." in the chat box (a reused id with a new name counts as both). The first list after hosting or joining is who was already there: not announced.</summary>
     private static void AnnounceJoinsAndLeaves()
     {
+      // Session replaces the list whenever it changes (the host at least once a second), so the same list means no news.
+      if (ReferenceEquals(Session.Players, _playersSeen)) return;
+      _playersSeen = Session.Players;
       var now = Session.Players.ToDictionary(p => p.Id, p => p.Name);
       if (Session.State == SessionState.Offline || now.Count == 0) { _knownPlayers = null; return; }
       if (_knownPlayers != null)

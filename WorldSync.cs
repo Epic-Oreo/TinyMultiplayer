@@ -190,9 +190,10 @@ namespace TinyMultiplayer
       foreach (var tile in m.tileData)
       {
         if (tile == null || tile.locked) continue;
-        state.Unlocked.Add(TileKey.Of(tile.tilePos.x, tile.tilePos.y));
+        int key = TileKey.Of(tile.tilePos.x, tile.tilePos.y);
+        state.Unlocked.Add(key);
         var s = Of(tile);
-        if (!s.IsEmpty) state.Tiles[TileKey.Of(tile.tilePos.x, tile.tilePos.y)] = s;
+        if (!s.IsEmpty) state.Tiles[key] = s;
       }
       return state;
     }
@@ -262,16 +263,26 @@ namespace TinyMultiplayer
       return bits;
     }
 
+    // Unity's .name is a native call that makes a new string each time; Read asks up to four per tile, 5 times a second.
+    // The names are of game/TinyLib assets, which don't change once loaded.
+    private static readonly Dictionary<UnityEngine.Object, string> Names = new Dictionary<UnityEngine.Object, string>();
+
+    private static string NameOf(UnityEngine.Object o)
+    {
+      if (!Names.TryGetValue(o, out string name)) Names[o] = name = o.name;
+      return name;
+    }
+
     public static TileState Of(Manager.FarmTileData t)
     {
       var s = TileState.Empty;
-      if (t.farmData != null && t.farmData.data != null) s.Farm = t.farmData.data.name;
-      if (t.floorData != null && t.floorData.data != null) s.Floor = t.floorData.data.name;
-      if (t.buildingData != null && t.buildingData.data != null) s.Building = t.buildingData.data.name;
+      if (t.farmData != null && t.farmData.data != null) s.Farm = NameOf(t.farmData.data);
+      if (t.floorData != null && t.floorData.data != null) s.Floor = NameOf(t.floorData.data);
+      if (t.buildingData != null && t.buildingData.data != null) s.Building = NameOf(t.buildingData.data);
       s.Watered = t.isDirt && t.isWatered;
       if (t.cropData != null)
       {
-        s.Crop = t.cropData.name;
+        s.Crop = NameOf(t.cropData);
         s.Planted = t.isPlanted;
         s.Harvestable = t.isHarvestable;
         s.Marked = t.isMarkedForHarvest;
@@ -282,7 +293,7 @@ namespace TinyMultiplayer
       }
       if (t.weedData != null)
       {
-        s.Weed = t.weedData.name;
+        s.Weed = NameOf(t.weedData);
         s.WeedStage = (sbyte)Mathf.Clamp(Mathf.FloorToInt(t.weedGrowth / Mathf.Max(1f, t.weedData.growthTimeInSeconds) * 8f), 0, 8);
         s.WeedGrowth = t.weedGrowth;
       }

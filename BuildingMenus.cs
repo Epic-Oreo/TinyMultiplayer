@@ -132,9 +132,12 @@ namespace TinyMultiplayer
       var b = building.GetComponent(menu.Type) as MonoBehaviour;
       if (b == null) return;
 
-      var recipes = menu.Recipes?.GetValue(null) as IList;
-      if (recipes != null && a.X2 >= 0 && a.X2 < recipes.Count && (int)menu.Recipe.GetValue(b) != a.X2)
-        menu.Select.Invoke(b, new object[] { a.X2 });
+      using (TinyLib.Content.MachineRecipeScope(b)) // a custom machine's own recipe list
+      {
+        var recipes = menu.Recipes?.GetValue(null) as IList;
+        if (recipes != null && a.X2 >= 0 && a.X2 < recipes.Count && (int)menu.Recipe.GetValue(b) != a.X2)
+          menu.Select.Invoke(b, new object[] { a.X2 });
+      }
 
       int count = Mathf.Clamp(a.Y2 >> 1, 1, MaxCount);
       menu.Infinite.SetValue(b, (a.Y2 & 1) != 0);
