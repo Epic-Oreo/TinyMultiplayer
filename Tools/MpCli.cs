@@ -325,8 +325,11 @@ public static class MpCli
     Pump(() => memHost.Players.Count == 1, memHost, new Session[0]);
     Check(memHost.Players.Count == 1, "leaving over another transport is seen");
     var memLast = Make("memlast");
+    memHost.ContentIds = memLast.ContentIds = Enumerable.Range(0, 1000).Select(n => $"recipe:Pack{n}: Oven: " + new string('x', 450)).ToList(); // a big modpack still fits in Hello
     memLast.Join(memListener.Connect(), "memory", "MemLast");
     Pump(() => memLast.State == SessionState.Connected, memHost, new[] { memLast });
+    Check(memLast.State == SessionState.Connected, "1000 long recipe ids fit in the handshake");
+    Check(Protocol.ContentDifference(memHost.ContentIds, new string[0]).Length < 600, "long ids are cut in the content difference message");
     memHost.Stop();
     Pump(() => memLast.State == SessionState.Offline, null, new[] { memLast });
     Check(memLast.LastEnd == SessionEnd.Refused && log.ToString().Contains("memlast: ! memory: The host stopped the game."), "the reason arrives when stopping the listener cuts off open connections (as Steam)");

@@ -93,7 +93,7 @@ namespace TinyMultiplayer.Net
 
     /// <summary>Sent in Hello and compared by the host: joiners need the same game version and mod content.</summary>
     public string GameVersion = "";
-    /// <summary>Content ids (e.g. "item:Pack_Id", "plant:Pack_Name"); order doesn't matter.</summary>
+    /// <summary>Content ids (e.g. "item:Pack_Id", "plant:Pack_Name", "recipe:Pack: Oven: a + b -> c"); order doesn't matter.</summary>
     public List<string> ContentIds = new List<string>();
     /// <summary>Host: joiners must send this ("" lets anyone in). Client: sent in Hello. Plain text on the wire: it keeps strangers out, it isn't encryption.</summary>
     public string Password = "";

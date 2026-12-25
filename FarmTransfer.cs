@@ -49,10 +49,9 @@ namespace TinyMultiplayer
       return null;
     }
 
-    /// <summary>What a joiner's mod content must match: TinyLib's custom items and plants (saves refer to them by these names).</summary>
+    /// <summary>What a joiner's mod content must match: everything TinyLib's packs add (items, plants, machines, animals, recipes).</summary>
     public static List<string> ContentIds() =>
-      Content.CustomItems.Select(i => "item:" + i.Id).Concat(Content.CustomPlants.Select(p => "plant:" + p.name))
-        .Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+      Content.ContentIds().Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
 
     /// <summary>Host: the current farm as the bytes of a save file. Throws InvalidOperationException with a reason for the joiner.</summary>
     public static byte[] Make()

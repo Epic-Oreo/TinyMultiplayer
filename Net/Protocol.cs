@@ -132,7 +132,8 @@ namespace TinyMultiplayer.Net
     }
 
     private static string Few(List<string> items) =>
-      string.Join(", ", items.Take(5)) + (items.Count > 5 ? $" and {items.Count - 5} more" : "");
+      string.Join(", ", items.Take(5).Select(x => x.Length > 80 ? x.Substring(0, 80) + "..." : x)) // a recipe's id lists its ingredients
+      + (items.Count > 5 ? $" and {items.Count - 5} more" : "");
 
     /// <summary>Names come from other players: no control characters or rich-text tags, and a length cap.</summary>
     public static string CleanName(string name)
