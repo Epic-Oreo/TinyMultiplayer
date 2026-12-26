@@ -37,7 +37,7 @@ namespace TinyMultiplayer
         "You can see your friends' cursors, each with their name and colour.\n\n" +
         "GOOD TO KNOW\n" +
         "- The host's game runs the farm, so what a friend does can take a moment to happen.\n" +
-        "- Only the host can change workers' jobs, names and hats.\n" +
+        "- Everyone can change workers' jobs, names and hats, and set up auto seeders. The gold and items are shared.\n" +
         "- When the host stops, everyone goes back to the main menu.\n\n" +
         "COMMANDS\n" +
         "- /host [port] [password]\n" +

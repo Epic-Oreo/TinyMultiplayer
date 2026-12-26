@@ -16,7 +16,7 @@ namespace TinyMultiplayer
   /// end of the frame the building's resulting menu state goes to the host as one BuildingMenu action.
   /// The host applies it with the same methods the buttons call. Sending the state, not the clicks, covers
   /// the game's "select all of type" (its buttons set the other buildings' fields directly) and nested calls.
-  /// The auto seeder's pause button goes the same way.
+  /// The auto seeder's pause button and seed go the same way (its tiles: SeederSync).
   /// </summary>
   internal static class BuildingMenus
   {
@@ -86,7 +86,7 @@ namespace TinyMultiplayer
         if (b == null) continue;
         Vector3 p = b.transform.position;
         var a = new PlayerAction { Kind = ActionKind.BuildingMenu, X = Mathf.FloorToInt(p.x), Y = Mathf.FloorToInt(p.y), Item = b.GetType().Name };
-        if (b is AutoSeeder seeder) a.Flag = seeder.paused;
+        if (b is AutoSeeder seeder) { a.Flag = seeder.paused; a.Recipe = seeder.seedToPlant != null ? seeder.seedToPlant.Id : ""; }
         else if (SpecialBuildings.Describe(b, ref a)) { }
         else if (Menus.TryGetValue(a.Item, out Menu menu))
         {
@@ -140,7 +140,7 @@ namespace TinyMultiplayer
       if (a.Item == nameof(AutoSeeder))
       {
         var seeder = building.GetComponent<AutoSeeder>();
-        if (seeder != null && seeder.paused != a.Flag) seeder.PauseAutoSeeder();
+        if (seeder != null) SeederSync.ApplyMenu(seeder, a);
         return;
       }
       if (SpecialBuildings.Apply(building, a)) return;

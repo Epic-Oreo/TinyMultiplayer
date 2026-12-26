@@ -75,6 +75,10 @@
       <HintPath>$(GameManagedDir)\UnityEngine.AnimationModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(GameManagedDir)\UnityEngine.AudioModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="UnityEngine.Physics2DModule">
       <HintPath>$(GameManagedDir)\UnityEngine.Physics2DModule.dll</HintPath>
       <Private>False</Private>
@@ -105,6 +109,9 @@
     <Compile Include="ActionSync.cs" />
     <Compile Include="BuildingMenus.cs" />
     <Compile Include="SpecialBuildings.cs" />
+    <Compile Include="SeederSync.cs" />
+    <Compile Include="WorkerMenu.cs" />
+    <Compile Include="Net\SeederCodec.cs" />
     <Compile Include="Net\ActionCodec.cs" />
     <Compile Include="Net\FarmLifeCodec.cs" />
     <Compile Include="FishingSync.cs" />

@@ -24,7 +24,7 @@ namespace TinyMultiplayer
       "internalProduce", "produceItemRef", "recipe", "lockedRecipe",
       "selectedItem",                                                          // UsefulBarrel's recipe: the item that goes in
       "isProducing", "productionStartTime", "isHung",                           // BuildingRef
-      "honeyFramesActive", "Lvl", "boostNearbyPlants", "paused", "tilesUnlocked", "currentCapacity",
+      "honeyFramesActive", "Lvl", "boostNearbyPlants", "paused", "currentCapacity",
     };
 
     private sealed class Accessor
