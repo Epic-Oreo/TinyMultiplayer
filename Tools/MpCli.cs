@@ -438,7 +438,7 @@ public static class MpCli
       new PlayerAction { Kind = ActionKind.Demolish, X = 2, Y = 2, X2 = 3 },
       new PlayerAction { Kind = ActionKind.BuyLand, X = -9, Y = 4 } }));
     Check(b4.Count == 3 && b4[0].Item == "Keg" && b4[1].X2 == 3 && b4[2].Kind == ActionKind.BuyLand && b4[2].X == -9, "place/demolish/buy-land round trip");
-    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.GuyHat + 1 } }), "the next unused action kind is refused");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.GuyAutoLevel + 1 } }), "the next unused action kind is refused");
     var life = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> {
       new PlayerAction { Kind = ActionKind.FishCatch, Item = "Carp", X = 83, Y = 4 },
       new PlayerAction { Kind = ActionKind.DropAnimal, X = 2, X2 = -12345, Y2 = 67890 },
@@ -474,7 +474,11 @@ public static class MpCli
     Check(Protocol.CleanGuyName("  Bob <b>\n") == "Bob b" && Protocol.CleanGuyName(null) == "" && Protocol.CleanGuyName(new string('x', 99)).Length == AnimalUpdate.MaxName, "worker names cleaned");
     var guys3 = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> {
       new PlayerAction { Kind = ActionKind.GuyJob, X = -1, X2 = 2, Item = "W", Flag = true },
-      new PlayerAction { Kind = ActionKind.GuyHat, X = 1, X2 = -1 } }));
+      new PlayerAction { Kind = ActionKind.GuyHat, X = 1, X2 = -1 },
+      new PlayerAction { Kind = ActionKind.GuyRetire, X = 2, X2 = 3, Item = "Bob" },
+      new PlayerAction { Kind = ActionKind.GuyLevel, X = 2, X2 = 5, Flag = true },
+      new PlayerAction { Kind = ActionKind.GuyAutoLevel, X = 2, Flag = true } }));
+    Check(guys3[2].Kind == ActionKind.GuyRetire && guys3[2].X2 == 3 && guys3[2].Item == "Bob" && guys3[3].X2 == 5 && guys3[3].Flag && guys3[4].Kind == ActionKind.GuyAutoLevel, "worker retire and level round trip");
     Check(guys3[0].X == -1 && guys3[0].X2 == 2 && guys3[0].Item == "W" && guys3[0].Flag && guys3[1].Kind == ActionKind.GuyHat && guys3[1].X2 == -1, "worker job and hat round trip");
 
     // Rate limit: a burst, then refused, then refilled with time; players don't share a budget.

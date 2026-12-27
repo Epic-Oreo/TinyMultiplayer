@@ -66,6 +66,7 @@ namespace TinyMultiplayer
       "activelySitting", "sitting", "satDown", "talking", "highfive", "waving", "showEmotion", "grabbed", "shrug", "inWater",
     }.Select(Animator.StringToHash).ToArray();
     /// <summary>Client: where each worker (by index) is heading; ClientTick glides them there.</summary>
+    private static int _guyCount = -1;
     private static readonly Dictionary<int, Vector2> GuyTargets = new Dictionary<int, Vector2>();
 
     // Client
@@ -114,6 +115,13 @@ namespace TinyMultiplayer
       if (now >= _nextGuyTick)
       {
         _nextGuyTick = now + GuyTickSeconds;
+        if (Manager.instance.littleGuys.Count != _guyCount) // hired or retired: the numbers after it now mean other workers, so send them all
+        {
+          _guyCount = Manager.instance.littleGuys.Count;
+          Guys.Forget();
+          GuyDetails.Forget();
+          _nextBuildingTick = 0f;
+        }
         var guys = Guys.Diff(ReadGuys(Manager.instance));
         if (guys != null) session.BroadcastWorld(guys.Encode());
         foreach (var part in Items.Diff(ReadItems(Manager.instance))) session.BroadcastWorld(part.Encode()); // after the workers: carried items need them
@@ -583,8 +591,30 @@ namespace TinyMultiplayer
       if (ghost.ob != null) ItemTracker.ReleaseItem(ghost);
     }
 
+    /// <summary>
+    /// Takes off the workers the host no longer has: from the first one that isn't the host's kind any more, or the
+    /// extra ones at the end. ApplyGuys makes the missing ones again. False while this player holds one of them.
+    /// </summary>
+    private static bool DropRetired(Manager m, GuyUpdate u)
+    {
+      int keep = Mathf.Min(u.Total, m.littleGuys.Count);
+      foreach (var kv in u.Guys)
+        if (kv.Key < keep && kv.Value.Type >= 0 && m.littleGuys[kv.Key] != null && (int)m.littleGuys[kv.Key].type != kv.Value.Type) keep = kv.Key;
+      if (keep == m.littleGuys.Count) return true;
+      var gone = m.littleGuys.GetRange(keep, m.littleGuys.Count - keep);
+      if (gone.Any(g => g != null && g.currentlyHeld)) return false;
+      foreach (var ghost in Ghosts.Values) // what it carries is from the shared pool and mustn't go with it
+        if (ghost.ob != null && gone.Any(g => g != null && ghost.transRef.parent == g.transform)) ghost.transRef.SetParent(null, true); // the item update after this puts it in its place
+      foreach (var g in gone)
+        if (g != null) WorkerMenu.Remove(m, g);
+      if (m.littleGuys.Count > keep) m.littleGuys.RemoveRange(keep, m.littleGuys.Count - keep); // empty places
+      foreach (int key in GuyTargets.Keys.Where(k => k >= keep).ToList()) GuyTargets.Remove(key);
+      return true;
+    }
+
     private static void ApplyGuys(Manager m, GuyUpdate u)
     {
+      if (!DropRetired(m, u)) return;
       foreach (var kv in u.Guys)
       {
         if (kv.Value.Type < 0) continue; // a null slot on the host
@@ -598,8 +628,6 @@ namespace TinyMultiplayer
         if (!GuyTargets.ContainsKey(kv.Key)) MoveGuy(guy, to); // first sighting: jump there
         GuyTargets[kv.Key] = to;
       }
-      if (u.Total < m.littleGuys.Count)
-        WarnOnce("fewer guys", $"The host has {u.Total} workers and this copy {m.littleGuys.Count}; the extra ones stand still.");
     }
 
     /// <summary>Client: a worker this player just dropped stays where it was put until the host's update for it arrives.</summary>
@@ -648,6 +676,7 @@ namespace TinyMultiplayer
           ["hat"] = g.equippedHat && g.CosmeticHat != null ? g.CosmeticHat.idNum.ToString(CultureInfo.InvariantCulture) : "-1",
           ["levels"] = string.Join(",", new[] { g.levelup_CurrentLevel, g.levelup_UsedLevels, g.levelup_SpeedUpgradeLevel, g.levelup_CarryUpgradeLevel, g.currentFishingLevel }
             .Select(n => n.ToString(CultureInfo.InvariantCulture))),
+          ["auto"] = g.autoLevelEnabled ? "1" : "0",
         };
       }
       return now;
@@ -675,6 +704,7 @@ namespace TinyMultiplayer
           CosmeticData want = hatId < 0 ? null : _cosmetics.FirstOrDefault(c => c != null && c.idNum == hatId);
           if (g.CosmeticHat != want) { g.CosmeticHat = want; hatsChanged = true; } // its setter shows or hides the hat
         }
+        if (d.TryGetValue("auto", out string auto)) g.autoLevelEnabled = auto == "1";
         if (d.TryGetValue("levels", out string levels))
         {
           int[] n = levels.Split(',').Select(s => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : -1).ToArray();

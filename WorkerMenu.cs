@@ -8,9 +8,9 @@ using UnityEngine;
 namespace TinyMultiplayer
 {
   /// <summary>
-  /// The workers' jobs, names and hats from a joiner's worker menu. Jobs and names change on the copy at once and go
+  /// The workers' jobs, names, hats, levels and retiring from a joiner's worker menu. Jobs, names and levels change on the copy at once and go
   /// to the host as the wanted state, not as a toggle. Hats are items in the shared inventory, so only the host swaps
-  /// them. Everything comes back with the worker details (WorldSync), which redraw the menu.
+  /// them, and only the host retires a worker. Everything comes back with the worker details (WorldSync), which redraw the menu.
   /// </summary>
   internal static class WorkerMenu
   {
@@ -73,7 +73,47 @@ namespace TinyMultiplayer
       list.SetActive(true);
     }
 
+    private static readonly Action<Manager, LittleGuy> RetireYes = AccessTools.MethodDelegate<Action<Manager, LittleGuy>>(AccessTools.Method(typeof(Manager), "RetireConfirmationYes"));
+    private static bool _removing; // the game's retire is running for the other side, not for a click here
+
+    /// <summary>The game's own retire. It closes the question box, which may be open here about another worker.</summary>
+    public static void Remove(Manager m, LittleGuy g)
+    {
+      bool asking = m.retireConfirmation.activeSelf;
+      _removing = true;
+      try { RetireYes(m, g); }
+      finally { _removing = false; }
+      if (m.littleGuys.Remove(g)) UnityEngine.Object.Destroy(g.gameObject); // it had no menu row, so the game left it
+      if (asking) m.retireConfirmation.SetActive(true);
+    }
+
     // ================================ host ================================
+
+    public static void Retire(Manager m, PlayerAction a)
+    {
+      var g = At(m, a.X);
+      if (g == null || g.type == GuyType.Starter || (int)g.type != a.X2 || Protocol.CleanGuyName(g.playerSetName) != a.Item) return;
+      if (m.littleGuySlots.Count <= 1 || g.currentlyHeld) return; // the last worker's button is off in the game too
+      Remove(m, g);
+    }
+
+    /// <summary>The level part of LittleGuy_UpgradeSpeed / LittleGuy_UpgradeCarry, without their menu.</summary>
+    public static void SpendLevels(Manager m, PlayerAction a)
+    {
+      var g = At(m, a.X);
+      if (g == null) return;
+      int n = Mathf.Min(a.X2, g.levelup_CurrentLevel - g.levelup_UsedLevels);
+      if (n <= 0) return;
+      if (a.Flag) g.LevelUpSpeedLevel += n; else g.LevelUpCarryLevel += n;
+      g.LevelUpUsedLevels += n;
+      g.WalkSpeedBaseCheck();
+    }
+
+    public static void SetAutoLevel(Manager m, PlayerAction a)
+    {
+      var g = At(m, a.X);
+      if (g != null) g.autoLevelEnabled = a.Flag;
+    }
 
     private static LittleGuy At(Manager m, int index) => index >= 0 && index < m.littleGuys.Count ? m.littleGuys[index] : null;
 
@@ -170,6 +210,38 @@ namespace TinyMultiplayer
         if (!Copy) return;
         int index = Manager.instance.littleGuys.IndexOf(__instance);
         if (index >= 0) ActionSync.Queue(new PlayerAction { Kind = ActionKind.GuyName, X = index, Item = Protocol.CleanGuyName(__instance.playerSetName) });
+      }
+
+      [HarmonyPrefix, HarmonyPatch(typeof(Manager), "RetireConfirmationYes")]
+      private static bool RetireConfirmed(Manager __instance, LittleGuy guy)
+      {
+        if (!Copy || _removing) return true;
+        __instance.retireConfirmation.SetActive(false);
+        int index = guy != null ? __instance.littleGuys.IndexOf(guy) : -1; // the host may have retired it meanwhile
+        if (index < 0) return false;
+        guy.pauseAbilityToThink = false; // the question box paused it
+        ActionSync.Queue(new PlayerAction { Kind = ActionKind.GuyRetire, X = index, X2 = (int)guy.type, Item = Protocol.CleanGuyName(guy.playerSetName) });
+        return false;
+      }
+
+      [HarmonyPrefix, HarmonyPatch(typeof(Manager), nameof(Manager.LittleGuy_UpgradeSpeed))]
+      private static void SpendOnSpeed(Manager __instance, LittleGuy guy) => Spend(__instance, guy, true);
+
+      [HarmonyPrefix, HarmonyPatch(typeof(Manager), nameof(Manager.LittleGuy_UpgradeCarry))]
+      private static void SpendOnCarry(Manager __instance, LittleGuy guy) => Spend(__instance, guy, false);
+
+      private static void Spend(Manager m, LittleGuy g, bool speed)
+      {
+        if (!Copy || g == null) return;
+        int index = m.littleGuys.IndexOf(g), n = Mathf.Min(m.levelupUpgradeAddAmount, g.levelup_CurrentLevel - g.levelup_UsedLevels);
+        if (index >= 0 && n > 0) ActionSync.Queue(new PlayerAction { Kind = ActionKind.GuyLevel, X = index, X2 = n, Flag = speed });
+      }
+
+      [HarmonyPostfix, HarmonyPatch(typeof(Manager), nameof(Manager.ToggleAutoLevel))]
+      private static void AutoLevel(Manager __instance, LittleGuy guy)
+      {
+        int index = Copy && guy != null ? __instance.littleGuys.IndexOf(guy) : -1;
+        if (index >= 0) ActionSync.Queue(new PlayerAction { Kind = ActionKind.GuyAutoLevel, X = index, Flag = guy.autoLevelEnabled });
       }
 
       [HarmonyPrefix, HarmonyPatch(typeof(Manager), nameof(Manager.LittleGuy_EquipCosmetic))]

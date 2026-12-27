@@ -64,6 +64,12 @@ namespace TinyMultiplayer.Net
     GuyName = 27,
     /// <summary>A worker's hat: X = index in Manager.littleGuys, X2 = CosmeticData.idNum, or -1 for none.</summary>
     GuyHat = 28,
+    /// <summary>Retire a worker: X = index in Manager.littleGuys, X2 = its GuyType and Item = its name, so a list that just changed can't hit another one.</summary>
+    GuyRetire = 29,
+    /// <summary>Spend a worker's levels: X = index in Manager.littleGuys, X2 = how many, Flag = on speed, else on carrying.</summary>
+    GuyLevel = 30,
+    /// <summary>A worker's automatic levelling: X = index in Manager.littleGuys, Flag = on.</summary>
+    GuyAutoLevel = 31,
   }
 
   public struct PlayerAction
@@ -105,7 +111,7 @@ namespace TinyMultiplayer.Net
       for (int i = 0; i < count; i++)
       {
         var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean(), Recipe = r.ReadString() };
-        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.GuyHat) throw new InvalidDataException("unknown action " + (byte)a.Kind);
+        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.GuyAutoLevel) throw new InvalidDataException("unknown action " + (byte)a.Kind);
         bool area = a.Kind == ActionKind.AreaPlant || a.Kind == ActionKind.Mark;
         if (area && (Math.Abs((long)a.X2 - a.X) >= MaxRectSide || Math.Abs((long)a.Y2 - a.Y) >= MaxRectSide)) throw new InvalidDataException("area too big");
         if (a.Item.Length > (a.Kind == ActionKind.SeederPaste ? SeederCodec.MaxText : 200) || a.Recipe.Length > 200) throw new InvalidDataException("item id too long");

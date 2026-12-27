@@ -127,6 +127,9 @@ namespace TinyMultiplayer
         case ActionKind.GuyJob: WorkerMenu.SetJob(m, a); break;
         case ActionKind.GuyName: WorkerMenu.Rename(m, a); break;
         case ActionKind.GuyHat: WorkerMenu.SetHat(m, a); break;
+        case ActionKind.GuyRetire: WorkerMenu.Retire(m, a); break;
+        case ActionKind.GuyLevel: WorkerMenu.SpendLevels(m, a); break;
+        case ActionKind.GuyAutoLevel: WorkerMenu.SetAutoLevel(m, a); break;
         case ActionKind.Harvest:
           var t = OwnedTile(m, a.X, a.Y);
           if (t == null || !t.isPlanted || t.objectRef == null) return;
