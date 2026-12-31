@@ -16,7 +16,7 @@ namespace TinyMultiplayer
   /// end of the frame the building's resulting menu state goes to the host as one BuildingMenu action.
   /// The host applies it with the same methods the buttons call. Sending the state, not the clicks, covers
   /// the game's "select all of type" (its buttons set the other buildings' fields directly) and nested calls.
-  /// The auto seeder's pause button goes the same way.
+  /// The auto seeder's pause button and seed go the same way (its tiles: SeederSync).
   /// </summary>
   internal static class BuildingMenus
   {
@@ -28,7 +28,7 @@ namespace TinyMultiplayer
     {
       public Type Type;
       public FieldInfo Recipe, Count, Infinite, Producing, Receiving, Recipes;
-      public MethodInfo Select, ChangeAmount, StartStop;
+      public MethodInfo CheckRecipes, Select, ChangeAmount, StartStop;
     }
 
     private static readonly Dictionary<string, Menu> Menus = new Dictionary<string, Menu>();
@@ -49,6 +49,7 @@ namespace TinyMultiplayer
           Producing = AccessTools.Field(t, "producing"),
           Receiving = AccessTools.Field(t, "recievingInfoFromBuilding"),
           Recipes = AccessTools.Field(t, "availableRecipes"), // static
+          CheckRecipes = AccessTools.Method(t, "CheckRecipes"),
           Select = AccessTools.Method(t, "SelectRecipe", new[] { typeof(int) }),
           ChangeAmount = AccessTools.Method(t, "changeProduceAmount", new[] { typeof(int) }),
           StartStop = AccessTools.Method(t, "StartProductionOfItemViaButton"),
@@ -85,11 +86,16 @@ namespace TinyMultiplayer
         if (b == null) continue;
         Vector3 p = b.transform.position;
         var a = new PlayerAction { Kind = ActionKind.BuildingMenu, X = Mathf.FloorToInt(p.x), Y = Mathf.FloorToInt(p.y), Item = b.GetType().Name };
-        if (b is AutoSeeder seeder) a.Flag = seeder.paused;
+        if (b is AutoSeeder seeder) { a.Flag = seeder.paused; a.Recipe = seeder.seedToPlant != null ? seeder.seedToPlant.Id : ""; }
         else if (SpecialBuildings.Describe(b, ref a)) { }
         else if (Menus.TryGetValue(a.Item, out Menu menu))
         {
-          a.X2 = (int)menu.Recipe.GetValue(b);
+          using (TinyLib.Content.MachineRecipeScope(b)) // a custom machine's own recipe list
+          {
+            var recipes = menu.Recipes?.GetValue(null) as IList;
+            int i = (int)menu.Recipe.GetValue(b);
+            a.Recipe = recipes != null && i >= 0 && i < recipes.Count ? RecipeId(recipes[i]) : "";
+          }
           a.Y2 = (int)menu.Count.GetValue(b) * 2 + ((bool)menu.Infinite.GetValue(b) ? 1 : 0);
           a.Flag = (bool)menu.Producing.GetValue(b);
         }
@@ -101,6 +107,16 @@ namespace TinyMultiplayer
     }
 
     public static void Reset() => Dirty.Clear();
+
+    /// <summary>
+    /// What names an entry of a building's availableRecipes on both sides (their order differs between games):
+    /// its output item, one recipe per item and building; for the useful barrel, whose output is always vinegar, the item that goes in.
+    /// </summary>
+    private static string RecipeId(object entry)
+    {
+      Item item = entry is StoredRecipe r ? r.itemHoldingRecipe : entry as Item;
+      return item != null ? item.Id ?? "" : "";
+    }
 
     /// <summary>The tile whose building is <paramref name="b"/> (its position's tile, or searched for if the sprite sits off it).</summary>
     internal static bool TileOf(Manager m, MonoBehaviour b, int x, int y, out int tx, out int ty)
@@ -124,7 +140,7 @@ namespace TinyMultiplayer
       if (a.Item == nameof(AutoSeeder))
       {
         var seeder = building.GetComponent<AutoSeeder>();
-        if (seeder != null && seeder.paused != a.Flag) seeder.PauseAutoSeeder();
+        if (seeder != null) SeederSync.ApplyMenu(seeder, a);
         return;
       }
       if (SpecialBuildings.Apply(building, a)) return;
@@ -132,9 +148,16 @@ namespace TinyMultiplayer
       var b = building.GetComponent(menu.Type) as MonoBehaviour;
       if (b == null) return;
 
-      var recipes = menu.Recipes?.GetValue(null) as IList;
-      if (recipes != null && a.X2 >= 0 && a.X2 < recipes.Count && (int)menu.Recipe.GetValue(b) != a.X2)
-        menu.Select.Invoke(b, new object[] { a.X2 });
+      int recipe = -1; // stays -1 for one this game doesn't have: the selection is left alone
+      using (TinyLib.Content.MachineRecipeScope(b)) // a custom machine's own recipe list
+      {
+        menu.CheckRecipes?.Invoke(b, null); // the game adds newly discovered recipes only when this building's menu is used
+        var recipes = menu.Recipes?.GetValue(null) as IList;
+        if (recipes != null && !string.IsNullOrEmpty(a.Recipe))
+          for (int i = 0; i < recipes.Count && recipe < 0; i++)
+            if (RecipeId(recipes[i]) == a.Recipe) recipe = i;
+        if (recipe >= 0 && (int)menu.Recipe.GetValue(b) != recipe) menu.Select.Invoke(b, new object[] { recipe });
+      }
 
       int count = Mathf.Clamp(a.Y2 >> 1, 1, MaxCount);
       menu.Infinite.SetValue(b, (a.Y2 & 1) != 0);
@@ -144,7 +167,7 @@ namespace TinyMultiplayer
         if (count <= 99) menu.ChangeAmount.Invoke(b, new object[] { 0 }); // refreshes the amount text (it wraps above 99)
       }
 
-      if ((bool)menu.Producing.GetValue(b) != a.Flag)
+      if ((bool)menu.Producing.GetValue(b) != a.Flag && (recipe >= 0 || !a.Flag)) // never start another recipe than the one asked for
       {
         // "Receiving" is how the game updates the other buildings of a group: no menu opens on the host.
         menu.Receiving.SetValue(b, true);

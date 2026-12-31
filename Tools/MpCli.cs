@@ -324,7 +324,15 @@ public static class MpCli
     memJoiner.Stop();
     Pump(() => memHost.Players.Count == 1, memHost, new Session[0]);
     Check(memHost.Players.Count == 1, "leaving over another transport is seen");
+    var memLast = Make("memlast");
+    memHost.ContentIds = memLast.ContentIds = Enumerable.Range(0, 1000).Select(n => $"recipe:Pack{n}: Oven: " + new string('x', 450)).ToList(); // a big modpack still fits in Hello
+    memLast.Join(memListener.Connect(), "memory", "MemLast");
+    Pump(() => memLast.State == SessionState.Connected, memHost, new[] { memLast });
+    Check(memLast.State == SessionState.Connected, "1000 long recipe ids fit in the handshake");
+    Check(Protocol.ContentDifference(memHost.ContentIds, new string[0]).Length < 600, "long ids are cut in the content difference message");
     memHost.Stop();
+    Pump(() => memLast.State == SessionState.Offline, null, new[] { memLast });
+    Check(memLast.LastEnd == SessionEnd.Refused && log.ToString().Contains("memlast: ! memory: The host stopped the game."), "the reason arrives when stopping the listener cuts off open connections (as Steam)");
 
     if (_failures > 0) Console.WriteLine(log);
     Console.WriteLine(_failures == 0 ? "All checks passed." : $"{_failures} check(s) failed.");
@@ -430,7 +438,7 @@ public static class MpCli
       new PlayerAction { Kind = ActionKind.Demolish, X = 2, Y = 2, X2 = 3 },
       new PlayerAction { Kind = ActionKind.BuyLand, X = -9, Y = 4 } }));
     Check(b4.Count == 3 && b4[0].Item == "Keg" && b4[1].X2 == 3 && b4[2].Kind == ActionKind.BuyLand && b4[2].X == -9, "place/demolish/buy-land round trip");
-    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.CreatureFound + 1 } }), "the next unused action kind is refused");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.GuyAutoLevel + 1 } }), "the next unused action kind is refused");
     var life = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> {
       new PlayerAction { Kind = ActionKind.FishCatch, Item = "Carp", X = 83, Y = 4 },
       new PlayerAction { Kind = ActionKind.DropAnimal, X = 2, X2 = -12345, Y2 = 67890 },
@@ -441,12 +449,37 @@ public static class MpCli
       new PlayerAction { Kind = ActionKind.TaskOrder, Item = "3,0,2,1" },
       new PlayerAction { Kind = ActionKind.HiveUpgrade, X = 4, Y = 7, X2 = 1, Y2 = 0 } }));
     Check(order[0].Kind == ActionKind.TaskOrder && order[0].Item == "3,0,2,1" && order[1].Kind == ActionKind.HiveUpgrade && order[1].X2 == 1 && order[1].Y == 7, "task order and hive upgrade round trip");
-    var menu = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, X = 5, Y = -2, X2 = 3, Y2 = 99 * 2 + 1, Item = "CookingPot", Flag = true } }));
-    Check(menu[0].Kind == ActionKind.BuildingMenu && menu[0].Y2 == 199 && menu[0].Item == "CookingPot" && menu[0].Flag, "building menu round trip");
+    var menu = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, X = 5, Y = -2, Y2 = 99 * 2 + 1, Item = "CookingPot", Flag = true, Recipe = "Pack.soup" }, new PlayerAction { Kind = ActionKind.BuyLand, X = 6 } }));
+    Check(menu[0].Kind == ActionKind.BuildingMenu && menu[0].Y2 == 199 && menu[0].Item == "CookingPot" && menu[0].Flag && menu[0].Recipe == "Pack.soup"
+          && menu[1].X == 6 && menu[1].Recipe == "", "building menu round trip, recipe by id");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.BuildingMenu, Item = "Oven", Recipe = new string('x', 201) } }), "over-long recipe id refused");
     var drop = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.DropGuy, X = 3, X2 = 4550, Y2 = -1220 } }));
     Check(drop[0].X == 3 && drop[0].X2 == 4550 && drop[0].Y2 == -1220, "a worker drop far away isn't refused as a too-big area");
     Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.Mark, X = 0, X2 = ActionCodec.MaxRectSide } }), "oversized area refused");
     Check(refused(Enumerable.Repeat(new PlayerAction { Kind = ActionKind.Plant }, ActionCodec.MaxPerMessage + 1).ToList()), "too many actions in one message refused");
+
+    // Auto seeders and workers.
+    var tiles = new List<KeyValuePair<int, int>> { new KeyValuePair<int, int>(0, 0), new KeyValuePair<int, int>(-12, 7) };
+    Check(SeederCodec.Encode(tiles) == "0,0;-12,7" && SeederCodec.TryDecode("0,0;-12,7", out var tilesBack) && tilesBack.SequenceEqual(tiles)
+          && SeederCodec.TryDecode("", out var noTiles) && noTiles.Count == 0, "seeder tiles round trip");
+    Check(new[] { null, "1", "1,2;", "1,2,3", "a,b", "1,2;1,2", "99999999999,0" }.All(t => !SeederCodec.TryDecode(t, out _)), "broken or doubled seeder tiles refused");
+    var seedTiles = Enumerable.Range(0, SeederCodec.MaxTiles + 1).Select(i => new KeyValuePair<int, int>(i, -1000)).ToList();
+    Check(!SeederCodec.TryDecode(SeederCodec.Encode(seedTiles), out _) && SeederCodec.TryDecode(SeederCodec.Encode(seedTiles.Skip(1)), out _), "seeder tile limit");
+    var paste = new PlayerAction { Kind = ActionKind.SeederPaste, X = 3, Y = 4, Item = SeederCodec.Encode(seedTiles.Skip(1)) };
+    Check(ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> { paste }))[0].Item == paste.Item, "a full-size seeder paste round trip");
+    Check(refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.SeederPaste, Item = new string('1', SeederCodec.MaxText + 1) } })
+          && refused(new List<PlayerAction> { new PlayerAction { Kind = ActionKind.GuyName, Item = new string('x', 201) } }), "over-long paste and name refused");
+    Check(SeederCodec.MayAdd(4, 4, null, 0, 100) && !SeederCodec.MayAdd(5, 4, null, 500, 100) && SeederCodec.MayAdd(5, 4, 4, 100, 100)
+          && !SeederCodec.MayAdd(5, 4, 4, 99, 100) && !SeederCodec.MayAdd(6, 5, 4, 500, 100), "seeder tile: free with room, else paid once and only as the joiner saw it");
+    Check(Protocol.CleanGuyName("  Bob <b>\n") == "Bob b" && Protocol.CleanGuyName(null) == "" && Protocol.CleanGuyName(new string('x', 99)).Length == AnimalUpdate.MaxName, "worker names cleaned");
+    var guys3 = ActionCodec.Decode(ActionCodec.Encode(new List<PlayerAction> {
+      new PlayerAction { Kind = ActionKind.GuyJob, X = -1, X2 = 2, Item = "W", Flag = true },
+      new PlayerAction { Kind = ActionKind.GuyHat, X = 1, X2 = -1 },
+      new PlayerAction { Kind = ActionKind.GuyRetire, X = 2, X2 = 3, Item = "Bob" },
+      new PlayerAction { Kind = ActionKind.GuyLevel, X = 2, X2 = 5, Flag = true },
+      new PlayerAction { Kind = ActionKind.GuyAutoLevel, X = 2, Flag = true } }));
+    Check(guys3[2].Kind == ActionKind.GuyRetire && guys3[2].X2 == 3 && guys3[2].Item == "Bob" && guys3[3].X2 == 5 && guys3[3].Flag && guys3[4].Kind == ActionKind.GuyAutoLevel, "worker retire and level round trip");
+    Check(guys3[0].X == -1 && guys3[0].X2 == 2 && guys3[0].Item == "W" && guys3[0].Flag && guys3[1].Kind == ActionKind.GuyHat && guys3[1].X2 == -1, "worker job and hat round trip");
 
     // Rate limit: a burst, then refused, then refilled with time; players don't share a budget.
     var rl = new ActionRateLimit(30, 60);
@@ -659,14 +692,16 @@ public static class MpCli
   private sealed class MemListener : IListener
   {
     private readonly Queue<IConnection> _waiting = new Queue<IConnection>();
+    private readonly List<IConnection> _all = new List<IConnection>();
     public IConnection Connect()
     {
       var a = new MemConnection(); var b = new MemConnection { Other = a }; a.Other = b;
       _waiting.Enqueue(b);
+      _all.Add(b);
       return a;
     }
     public bool TryAccept(out IConnection c) { c = _waiting.Count > 0 ? _waiting.Dequeue() : null; return c != null; }
-    public void Stop() { }
+    public void Stop() { foreach (var c in _all) c.Abort("listen socket closed"); }
   }
 
   private static void Check(bool ok, string what)

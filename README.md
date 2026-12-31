@@ -37,8 +37,7 @@ Playing over the internet: the host forwards the TCP port on their router, or ev
 
 ## Good to know
 - The host's game runs the farm. Your actions take effect once the host's game confirms them, so there can be a short delay.
-- You can't change the workers' jobs, names or hats while you're a joiner. The host does that.
-- Joiners don't see the person creator's claw animation. The new worker still appears.
+- Everyone can manage the workers (jobs, names, hats, levels, retiring) and set up auto seeders. The gold and items are shared.
 
 ## For mod makers
 Other mods can send their own messages between players through TinyLib's `ModNet`. See the [multiplayer API docs](https://github.com/Epic-Oreo/TinyLib/blob/main/docs/multiplayer.md).

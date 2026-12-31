@@ -24,6 +24,8 @@ namespace TinyMultiplayer
     private static readonly AccessTools.FieldRef<Animal, bool> HasEatParam = AccessTools.FieldRefAccess<Animal, bool>("hasEatParam");
     private static readonly Action<Manager, Animal, Vector2> CheckIfInPasture =
       AccessTools.MethodDelegate<Action<Manager, Animal, Vector2>>(AccessTools.Method(typeof(Manager), "CheckIfInPasture"));
+    private static readonly Action<Manager, RectTransform, int> SortAnimalSlots =
+      AccessTools.MethodDelegate<Action<Manager, RectTransform, int>>(AccessTools.Method(typeof(Manager), "SortAnimalSlots"));
     private static readonly AccessTools.FieldRef<Manager, List<AnimalData>> UnlockedAnimals = AccessTools.FieldRefAccess<Manager, List<AnimalData>>("unlockedAnimals");
     internal static readonly AccessTools.FieldRef<DeliveryMan, float> ManTimer = AccessTools.FieldRefAccess<DeliveryMan, float>("timer");
     private static readonly AccessTools.FieldRef<DeliveryMan, DeliverUI> ManSlot = AccessTools.FieldRefAccess<DeliveryMan, DeliverUI>("uiRef");
@@ -232,7 +234,13 @@ namespace TinyMultiplayer
         }
         if (kv.Key == m.animalSlots.Count && !Spawn(m, types[s.Type], s)) continue;
         Animal animal = AnimalAt(m, kv.Key);
-        if (animal == null) continue;
+        if (animal == null || animal.data != types[s.Type])
+        {
+          // TinyLib's custom animals aren't in the save a joiner loads, so later animals sit in the wrong slots.
+          if (animal != null && (animal.held || m.heldAnimal == animal)) continue; // in this player's hand: once it's put down
+          if (!Replace(m, kv.Key, types[s.Type], s)) continue;
+          animal = AnimalAt(m, kv.Key);
+        }
 
         if (animal.spriteRenderer != null && animal.spriteRenderer.flipX != s.Flipped) animal.spriteRenderer.flipX = s.Flipped;
         if (AnimatorReady(animal.anim))
@@ -273,6 +281,33 @@ namespace TinyMultiplayer
       animal.HungerBar = s.Hunger;
       m.AddAnimalSlot(animal, s.Name);
       return m.animalSlots.Count > 0 && m.animalSlots[m.animalSlots.Count - 1].animalRef == animal;
+    }
+
+    /// <summary>
+    /// The slot's animal made again as the host's species, with its menu row. AddAnimalSlot only adds at the end,
+    /// so the later slots step aside meanwhile. (Animal homes and the workers' job lists don't hold a copy's animals.)
+    /// </summary>
+    private static bool Replace(Manager m, int index, AnimalData type, AnimalState s)
+    {
+      var old = m.animalSlots[index];
+      var later = m.animalSlots.GetRange(index + 1, m.animalSlots.Count - index - 1);
+      m.animalSlots.RemoveRange(index, later.Count + 1);
+      bool made = false;
+      try { made = Spawn(m, type, s); }
+      finally
+      {
+        if (m.animalSlots.Count == index) m.animalSlots.Add(old); // no new one: keep what was there
+        m.animalSlots.AddRange(later);
+        SortAnimalSlots(m, null, m.animalSlots.Count - 1); // the menu's scroll length, which AddAnimalSlot set for a shorter list
+      }
+      if (!made || old == null) return made;
+      if (old.animalRef != null)
+      {
+        if (old.animalRef.pastureRef != null) old.animalRef.pastureRef.currentAnimals.Remove(old.animalRef.transform);
+        UnityEngine.Object.Destroy(old.animalRef.gameObject);
+      }
+      if (old.slotRef != null) UnityEngine.Object.Destroy(old.slotRef);
+      return true;
     }
 
     /// <summary>Every frame on a copy: glide the animals to where the host has them, as the workers are.</summary>

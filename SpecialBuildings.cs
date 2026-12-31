@@ -58,7 +58,10 @@ namespace TinyMultiplayer
           Get = b => Stacks(new[] { ((PersonCreator)b).rightSideRequirement }),
           Set = (b, text, itemById) => SetStack(((PersonCreator)b).rightSideRequirement, text, itemById),
         };
+        yield return new TextField { Name = "stage", Get = b => CreatorStage((PersonCreator)b), Set = (b, text, _) => SetCreatorStage((PersonCreator)b, text) };
       }
+      else if (type == typeof(AutoSeeder))
+        foreach (var f in SeederSync.TextFields()) yield return f;
       else if (type == typeof(Beehive))
       {
         yield return new TextField { Name = "frames", Get = b => Frames((Beehive)b), Set = (b, text, _) => SetFrames((Beehive)b, text) };
@@ -200,6 +203,7 @@ namespace TinyMultiplayer
           }
           return true; // its Update shows or hides the popup from "filled"
         case PersonCreator p: RefreshCreator(p); return true;
+        case AutoSeeder s: SeederSync.Refresh(s); return true;
         case Beehive _: return true; // drawn in SetFrames/SetReady; level changes by BeehiveButtons.Redraw
         default: return false;
       }
@@ -235,6 +239,55 @@ namespace TinyMultiplayer
       // What LockIn hides when unlocking.
       foreach (var o in new[] { p.leftProgressText?.gameObject, p.leftCheckMark, p.rightProgressText?.gameObject, p.rightProgressShadowText?.gameObject, p.rightCheckMark })
         if (o != null && o.activeSelf) o.SetActive(false);
+    }
+
+    // ---------------- person creator: "0" idle, "1" making a fella, "2,x" the claw carries it out (x in 1/100) ----------------
+
+    private sealed class ClawState
+    {
+      public string Text = "0"; // as last heard from the host
+      public Manager.SpringValue Swing;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PersonCreator, ClawState> Claws = new System.Runtime.CompilerServices.ConditionalWeakTable<PersonCreator, ClawState>();
+    private const float ClawY = 1.1875f, ClawEndX = -1.0625f, ClawSpeed = 0.75f; // PersonCreator.ProductionHandler's
+
+    private static string CreatorStage(PersonCreator p)
+    {
+      if (FarmTransfer.PlayingCopy) return Claws.GetOrCreateValue(p).Text;
+      if (!p.producingLittleGuy) return "0";
+      return p.guyCreated ? "2," + Mathf.RoundToInt(p.guyClaw.localPosition.x * 100f).ToString(CultureInfo.InvariantCulture) : "1";
+    }
+
+    private static bool SetCreatorStage(PersonCreator p, string text)
+    {
+      var claw = Claws.GetOrCreateValue(p);
+      char was = claw.Text[0], now = text.Length > 0 ? text[0] : '0';
+      claw.Text = text.Length > 0 ? text : "0";
+      if (now == was) return true; // the claw slides by itself from where it was first seen
+      p.spriteRenderer.sprite = now == '1' ? p.filledSprite : now == '2' ? p.outputSprite : p.baseSprite;
+      p.steamParticles.SetActive(now == '2');
+      p.guyClaw.localPosition = new Vector3(now == '2' && int.TryParse(text.Substring(Math.Min(2, text.Length)), NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ? x / 100f : 0f, ClawY, 0f);
+      p.clawHead.localRotation = Quaternion.identity;
+      claw.Swing = new Manager.SpringValue { stiffness = 85f, damping = 4.75f };
+      p.lockInButton.gameObject.SetActive(now == '0');
+      p.lockInBackground.gameObject.SetActive(now == '0');
+      if (now != '0') foreach (var o in new[] { p.nonLockedParent, p.ejectButton, p.requirementParent }) o.SetActive(false);
+      if (now == '2' && Manager.audioManagerSet)
+      {
+        Manager.audioManager.PlayAudio_SoundEffect(Manager.audioManager.personCreator_Finish, 0.5f, "creator_Finish");
+        Manager.audioManager.PlayAudio_SoundEffect(Manager.audioManager.personCreator_Steam, 1.65f, "creator_Steam");
+      }
+      return true;
+    }
+
+    /// <summary>A copy's claw, as ProductionHandler slides and swings it. The fella in it is the host's, moved by the worker sync.</summary>
+    private static void SlideClaw(PersonCreator p, ClawState claw)
+    {
+      Vector3 from = p.guyClaw.localPosition, to = Vector3.MoveTowards(from, new Vector3(ClawEndX, ClawY, 0f), ClawSpeed * Time.deltaTime);
+      p.guyClaw.localPosition = to;
+      Manager.SpringCalculation(claw.Swing, (from.x - to.x) * 5250f * 1.15f);
+      p.clawHead.localRotation = Quaternion.AngleAxis(claw.Swing.currentValue, Vector3.forward);
     }
 
     // ---------------- menus: joiner → host ----------------
@@ -340,13 +393,17 @@ namespace TinyMultiplayer
       }
 
       /// <summary>
-      /// No fella is made here: the host's comes with the worker sync.
-      /// shortcut: the claw animation isn't shown on joiners; mirror producingLittleGuy/produceTimer if that matters.
+      /// No fella is made here: the host's comes with the worker sync, and the machine shows the host's stage meanwhile.
+      /// shortcut: the fella is drawn in front of the machine from the start, not coming out of it; send which worker hangs in the claw if that matters.
       /// </summary>
       [HarmonyPrefix, HarmonyPatch(typeof(PersonCreator), "Update")]
-      private static void CreatorUpdate(PersonCreator __instance)
+      private static bool CreatorUpdate(PersonCreator __instance)
       {
-        if (FarmTransfer.PlayingCopy) __instance.producingLittleGuy = false;
+        if (!FarmTransfer.PlayingCopy) return true;
+        __instance.producingLittleGuy = false;
+        var claw = Claws.GetOrCreateValue(__instance);
+        if (claw.Text[0] == '2') SlideClaw(__instance, claw);
+        return claw.Text[0] == '0'; // the original's idle part would show the lock-in menu again
       }
     }
   }

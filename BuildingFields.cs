@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -21,8 +22,9 @@ namespace TinyMultiplayer
       "timer", "juiceTime", "Filled", "producing", "wasProducing", "supplied",
       "playerSetItemProductionCount", "amountOfItemsToProduce", "currentlySelectedRecipe", "currentlyLockedRecipe", "produceInfinite",
       "internalProduce", "produceItemRef", "recipe", "lockedRecipe",
+      "selectedItem",                                                          // UsefulBarrel's recipe: the item that goes in
       "isProducing", "productionStartTime", "isHung",                           // BuildingRef
-      "honeyFramesActive", "Lvl", "boostNearbyPlants", "paused", "tilesUnlocked", "currentCapacity",
+      "honeyFramesActive", "Lvl", "boostNearbyPlants", "paused", "currentCapacity",
     };
 
     private sealed class Accessor
@@ -59,16 +61,21 @@ namespace TinyMultiplayer
       {
         if (comp == null) continue;
         bool any = false;
-        foreach (var a in AccessorsFor(comp.GetType()))
+        using (TinyLib.Content.MachineRecipeScope(comp)) // a custom machine's own recipe lists, not its kind's shared ones
         {
-          if (!values.TryGetValue(a.Key, out string text) || Format(a.Get(comp)) == text) continue;
-          if (a.SetText != null) { if (a.SetText(comp, text, itemById)) any = true; else failed++; }
-          else if (TryParse(a.Type, comp.GetType(), text, itemById, out object value)) { a.Set(comp, value); any = true; }
-          else failed++;
+          foreach (var a in AccessorsFor(comp.GetType()))
+          {
+            if (!values.TryGetValue(a.Key, out string text) || Format(a.Get(comp)) == text) continue;
+            if (a.SetText != null) { if (a.SetText(comp, text, itemById)) any = true; else failed++; }
+            else if (TryParse(a.Type, comp.GetType(), text, itemById, out object value)) { a.Set(comp, value); any = true; }
+            else failed++;
+          }
         }
         if (any) changed.Add(comp);
       }
-      foreach (var comp in changed) Refresh(comp); // after every component: a redraw may read another's fields (BuildingRef.isProducing)
+      foreach (var comp in changed)
+        using (TinyLib.Content.MachineRecipeScope(comp))
+          Refresh(comp); // after every component: a redraw may read another's fields (BuildingRef.isProducing)
       return failed;
     }
 
@@ -95,8 +102,10 @@ namespace TinyMultiplayer
       Refreshing = true;
       try
       {
-        var recipe = t.GetField("recipe", flags)?.GetValue(comp) as StoredRecipe;
-        var recipes = t.GetField("availableRecipes", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) as List<StoredRecipe>;
+        object recipe = t.GetField("recipe", flags)?.GetValue(comp);
+        if (comp is UsefulBarrel barrel) recipe = barrel.selectedItem; // its recipes are plain items
+        t.GetMethod("CheckRecipes", flags, null, Type.EmptyTypes, null)?.Invoke(comp, null); // the list may lack one just discovered
+        var recipes = t.GetField("availableRecipes", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) as IList;
         FieldInfo index = t.GetField("currentlySelectedRecipe", flags);
         int i = recipe != null && recipes != null ? recipes.IndexOf(recipe) : -1;
         if (i >= 0 && index != null) index.SetValue(comp, i);
@@ -125,6 +134,12 @@ namespace TinyMultiplayer
         if (p != null && Supported(p.PropertyType) && p.GetGetMethod(true) != null && p.GetSetMethod(true) != null)
           list.Add(new Accessor { Key = type.Name + "." + name, Type = p.PropertyType, Get = o => p.GetValue(o), Set = (o, v) => p.SetValue(o, v) });
       }
+      if (typeof(TinyLib.CustomMachineClass).IsAssignableFrom(type)) // a TinyLib machine class: its whole state as one text
+        list.Add(new Accessor
+        {
+          Key = "CustomMachine.state", Type = typeof(string), Get = o => ((TinyLib.CustomMachineClass)o).ReadSyncState(),
+          SetText = (c, text, _) => { ((TinyLib.CustomMachineClass)c).ApplySyncState(text); return true; },
+        });
       foreach (var tf in SpecialBuildings.TextFieldsFor(type))
       {
         var get = tf.Get;

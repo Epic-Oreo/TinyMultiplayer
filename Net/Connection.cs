@@ -29,6 +29,7 @@ namespace TinyMultiplayer.Net
   public interface IListener
   {
     bool TryAccept(out IConnection connection);
+    /// <summary>Takes no more joiners. Connections closed just before still send what they queued.</summary>
     void Stop();
   }
 

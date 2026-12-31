@@ -42,6 +42,7 @@ namespace TinyMultiplayer
     public static void Flush(Session session)
     {
       BuildingMenus.QueueDirty();
+      SeederSync.ClientTick(Manager.instance);
       if (Pending.Count == 0) return;
       for (int i = 0; i < Pending.Count; i += ActionCodec.MaxPerMessage)
         session.SendAction(ActionCodec.Encode(Pending.GetRange(i, Math.Min(ActionCodec.MaxPerMessage, Pending.Count - i))));
@@ -117,6 +118,18 @@ namespace TinyMultiplayer
           break;
         case ActionKind.RenameAnimal: AnimalSync.Rename(m, a); break;
         case ActionKind.PlaceEgg: AnimalSync.PlaceEgg(m, a); break;
+        case ActionKind.SeederTile:
+        case ActionKind.SeederUpgrade:
+        case ActionKind.SeederPaste:
+          var st = OwnedTile(m, a.X, a.Y);
+          if (st != null) SeederSync.Apply(m, st, a);
+          break;
+        case ActionKind.GuyJob: WorkerMenu.SetJob(m, a); break;
+        case ActionKind.GuyName: WorkerMenu.Rename(m, a); break;
+        case ActionKind.GuyHat: WorkerMenu.SetHat(m, a); break;
+        case ActionKind.GuyRetire: WorkerMenu.Retire(m, a); break;
+        case ActionKind.GuyLevel: WorkerMenu.SpendLevels(m, a); break;
+        case ActionKind.GuyAutoLevel: WorkerMenu.SetAutoLevel(m, a); break;
         case ActionKind.Harvest:
           var t = OwnedTile(m, a.X, a.Y);
           if (t == null || !t.isPlanted || t.objectRef == null) return;

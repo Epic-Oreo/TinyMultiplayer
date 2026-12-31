@@ -96,6 +96,10 @@ namespace TinyMultiplayer.Net
     private static readonly List<uint> Changed = new List<uint>();
     private static readonly Dictionary<uint, SteamConnection> Open = new Dictionary<uint, SteamConnection>();
     private static SteamListener _listener;
+    // Closing a listen socket closes its connections ungracefully, so a stopped one stays open while they send what's left.
+    private const int LingerMs = 3000;
+    private static uint _stoppedSocket; // 0: none
+    private static readonly System.Diagnostics.Stopwatch SinceStopped = new System.Diagnostics.Stopwatch();
 
     /// <summary>Null when Steam networking is ready, else why not.</summary>
     public static string Init()
@@ -150,6 +154,7 @@ namespace TinyMultiplayer.Net
     /// <summary>Listens for Steam P2P joiners (call Init first).</summary>
     public static IListener Listen()
     {
+      CloseStoppedSocket(); // Steam allows one per virtual port
       uint socket = SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P(_sockets, 0, 2, _options);
       if (socket == 0) throw new InvalidOperationException("Steam wouldn't open a listen socket.");
       return _listener = new SteamListener(socket);
@@ -168,7 +173,7 @@ namespace TinyMultiplayer.Net
     }
 
     /// <summary>True while a Steam listener or connection is open (then call Tick every frame).</summary>
-    public static bool Active => _listener != null || Open.Count > 0;
+    public static bool Active => _listener != null || _stoppedSocket != 0 || Open.Count > 0;
 
     public static void Tick()
     {
@@ -194,6 +199,14 @@ namespace TinyMultiplayer.Net
         if (kv.Value.Finished) gone.Add(kv.Key);
       }
       foreach (uint h in gone) Open.Remove(h);
+      if (SinceStopped.ElapsedMilliseconds > LingerMs) CloseStoppedSocket();
+    }
+
+    private static void CloseStoppedSocket()
+    {
+      if (_stoppedSocket != 0) SteamAPI_ISteamNetworkingSockets_CloseListenSocket(_sockets, _stoppedSocket);
+      _stoppedSocket = 0;
+      SinceStopped.Reset();
     }
 
     private static void OnStatusChanged(IntPtr info)
@@ -231,8 +244,10 @@ namespace TinyMultiplayer.Net
       }
       public void Stop()
       {
-        SteamAPI_ISteamNetworkingSockets_CloseListenSocket(_sockets, _socket);
-        if (_listener == this) _listener = null;
+        if (_listener != this) return; // already stopped
+        _listener = null;
+        _stoppedSocket = _socket;
+        SinceStopped.Restart();
       }
     }
 

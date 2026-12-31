@@ -27,8 +27,8 @@ namespace TinyMultiplayer.Net
     Sell = 9,
     /// <summary>Put down a picked-up worker: X = index in Manager.littleGuys, (X2, Y2) = position in 1/100 tiles.</summary>
     DropGuy = 10,
-    /// <summary>A building menu's state: tile (X, Y), Item = component type name. Production buildings: X2 = recipe index,
-    /// Y2 = amount * 2 + 1 if infinite, Flag = producing. AutoSeeder: Flag = paused.</summary>
+    /// <summary>A building menu's state: tile (X, Y), Item = component type name. Production buildings: Recipe = the selected recipe's id
+    /// (BuildingMenus.RecipeId; "" for none), Y2 = amount * 2 + 1 if infinite, Flag = producing. AutoSeeder: Recipe = the seed's Item.Id, Flag = paused.</summary>
     BuildingMenu = 11,
     /// <summary>The workers' task priority: Item = the drag-list ids in order, comma separated.</summary>
     TaskOrder = 12,
@@ -52,6 +52,24 @@ namespace TinyMultiplayer.Net
     PlaceEgg = 21,
     /// <summary>The joiner caught a creature new to the journal: X = FoundCreatureData.ID.</summary>
     CreatureFound = 22,
+    /// <summary>Add (Flag) or remove one of an auto seeder's tiles: seeder (X, Y), tile (X2, Y2), Item = the tile count the joiner saw if it meant to pay for one more, else "".</summary>
+    SeederTile = 23,
+    /// <summary>An auto seeder's upgrade button: seeder (X, Y), X2 = the tile count the joiner saw.</summary>
+    SeederUpgrade = 24,
+    /// <summary>Paste copied tiles on an auto seeder: seeder (X, Y), Item = the tiles relative to the seeder (SeederCodec).</summary>
+    SeederPaste = 25,
+    /// <summary>Turn a job on or off (Flag), Item = its letter (WorkerMenu.Jobs): X = index in Manager.littleGuys, or -1 for every worker of GuyType X2 (0 = all).</summary>
+    GuyJob = 26,
+    /// <summary>Rename a worker: X = index in Manager.littleGuys, Item = the name.</summary>
+    GuyName = 27,
+    /// <summary>A worker's hat: X = index in Manager.littleGuys, X2 = CosmeticData.idNum, or -1 for none.</summary>
+    GuyHat = 28,
+    /// <summary>Retire a worker: X = index in Manager.littleGuys, X2 = its GuyType and Item = its name, so a list that just changed can't hit another one.</summary>
+    GuyRetire = 29,
+    /// <summary>Spend a worker's levels: X = index in Manager.littleGuys, X2 = how many, Flag = on speed, else on carrying.</summary>
+    GuyLevel = 30,
+    /// <summary>A worker's automatic levelling: X = index in Manager.littleGuys, Flag = on.</summary>
+    GuyAutoLevel = 31,
   }
 
   public struct PlayerAction
@@ -60,6 +78,7 @@ namespace TinyMultiplayer.Net
     public int X, Y, X2, Y2;
     public string Item;
     public bool Flag;
+    public string Recipe;
   }
 
   public static class ActionCodec
@@ -76,7 +95,7 @@ namespace TinyMultiplayer.Net
       w.Write((byte)actions.Count);
       foreach (var a in actions)
       {
-        w.Write((byte)a.Kind); w.Write(a.X); w.Write(a.Y); w.Write(a.X2); w.Write(a.Y2); w.Write(a.Item ?? ""); w.Write(a.Flag);
+        w.Write((byte)a.Kind); w.Write(a.X); w.Write(a.Y); w.Write(a.X2); w.Write(a.Y2); w.Write(a.Item ?? ""); w.Write(a.Flag); w.Write(a.Recipe ?? "");
       }
       w.Flush();
       return ms.ToArray();
@@ -91,11 +110,11 @@ namespace TinyMultiplayer.Net
       var list = new List<PlayerAction>(count);
       for (int i = 0; i < count; i++)
       {
-        var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean() };
-        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.CreatureFound) throw new InvalidDataException("unknown action " + (byte)a.Kind);
+        var a = new PlayerAction { Kind = (ActionKind)r.ReadByte(), X = r.ReadInt32(), Y = r.ReadInt32(), X2 = r.ReadInt32(), Y2 = r.ReadInt32(), Item = r.ReadString(), Flag = r.ReadBoolean(), Recipe = r.ReadString() };
+        if (a.Kind < ActionKind.Plant || a.Kind > ActionKind.GuyAutoLevel) throw new InvalidDataException("unknown action " + (byte)a.Kind);
         bool area = a.Kind == ActionKind.AreaPlant || a.Kind == ActionKind.Mark;
         if (area && (Math.Abs((long)a.X2 - a.X) >= MaxRectSide || Math.Abs((long)a.Y2 - a.Y) >= MaxRectSide)) throw new InvalidDataException("area too big");
-        if (a.Item.Length > 200) throw new InvalidDataException("item id too long");
+        if (a.Item.Length > (a.Kind == ActionKind.SeederPaste ? SeederCodec.MaxText : 200) || a.Recipe.Length > 200) throw new InvalidDataException("item id too long");
         list.Add(a);
       }
       return list;

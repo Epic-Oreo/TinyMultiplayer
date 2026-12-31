@@ -36,6 +36,7 @@ namespace TinyMultiplayer
     private static bool _compatWritten, _wasOnCopy;
     /// <summary>Who was in the game last frame (id → name), to show joins and leaves; null until the first player list.</summary>
     private static System.Collections.Generic.Dictionary<byte, string> _knownPlayers;
+    private static System.Collections.Generic.List<Player> _playersSeen;
 
     public override void OnInitializeMelon()
     {
@@ -66,6 +67,7 @@ namespace TinyMultiplayer
       TinyUI.AddMenuSection("Multiplayer", DrawMenu);
       VersionDisplay.Add("TinyMultiplayer", $"{Info.Version} (protocol {Protocol.Version})");
       MpCommands.RegisterAll();
+      Guide.Register();
       Presence.Init();
       ModNetBridge.Install(Session);
     }
@@ -117,6 +119,9 @@ namespace TinyMultiplayer
     /// <summary>"Alex joined." / "Alex left." in the chat box (a reused id with a new name counts as both). The first list after hosting or joining is who was already there: not announced.</summary>
     private static void AnnounceJoinsAndLeaves()
     {
+      // Session replaces the list whenever it changes (the host at least once a second), so the same list means no news.
+      if (ReferenceEquals(Session.Players, _playersSeen)) return;
+      _playersSeen = Session.Players;
       var now = Session.Players.ToDictionary(p => p.Id, p => p.Name);
       if (Session.State == SessionState.Offline || now.Count == 0) { _knownPlayers = null; return; }
       if (_knownPlayers != null)
@@ -146,7 +151,13 @@ namespace TinyMultiplayer
       _wasOnCopy = onCopy;
     }
 
-    public override void OnApplicationQuit() => Session.Stop("quit");
+    public override void OnApplicationQuit()
+    {
+      if (Session.State == SessionState.Offline) return;
+      Session.Stop("quit");
+      if (SteamTransport.Active) SteamTransport.Tick(); // no update comes after this: hand Steam the goodbye now
+      System.Threading.Thread.Sleep(200); // the network threads end with the game: let them send it
+    }
 
     private static void OnChat(byte id, string text)
     {
@@ -201,9 +212,13 @@ namespace TinyMultiplayer
       set => _name.Value = Protocol.CleanName(value);
     }
 
+    // Checked before anything is set up: starting again must not touch the running game's password, sync state or Steam sockets.
+    private const string InSession = "Already in a session: stop it first.";
+
     /// <summary>Returns an error message, or null when hosting started.</summary>
     public static string Host(int port, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       if (port < 1 || port > 65535) return "Port must be 1-65535.";
       Session.ContentIds = FarmTransfer.ContentIds();
       Session.Password = password ?? "";
@@ -222,6 +237,7 @@ namespace TinyMultiplayer
     /// <summary>Returns an error message, or null when connecting started.</summary>
     public static string Join(string address, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       if (!Protocol.TryParseAddress(address, out string host, out int port)) return $"Not an address: \"{address}\" (use ip or ip:port).";
       string cant = FarmTransfer.CantJoinReason();
       if (cant != null) return cant;
@@ -242,6 +258,7 @@ namespace TinyMultiplayer
     /// <summary>Hosts over Steam P2P: Steam friends see you in their Multiplayer menu. Returns an error message or null.</summary>
     public static string HostSteam(string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       string error = SteamTransport.Init();
       if (error != null) return error;
       Session.ContentIds = FarmTransfer.ContentIds();
@@ -258,6 +275,7 @@ namespace TinyMultiplayer
     /// <summary>Joins a host over Steam P2P by Steam ID. Returns an error message or null.</summary>
     public static string JoinSteam(ulong steamId, string password)
     {
+      if (Session.State != SessionState.Offline) return InSession;
       string cant = FarmTransfer.CantJoinReason() ?? SteamTransport.Init();
       if (cant != null) return cant;
       Session.ContentIds = FarmTransfer.ContentIds();

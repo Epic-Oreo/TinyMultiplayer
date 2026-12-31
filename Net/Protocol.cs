@@ -44,7 +44,7 @@ namespace TinyMultiplayer.Net
   public static class Protocol
   {
     /// <summary>Bump on any change to the messages. Host and client must match.</summary>
-    public const ushort Version = 18;
+    public const ushort Version = 20;
     public const int DefaultPort = 7777;
     /// <summary>Largest frame either side accepts (the step 2 save snapshot is sent in 256 KB chunks).</summary>
     public const int MaxFrame = 1 << 20;
@@ -132,7 +132,8 @@ namespace TinyMultiplayer.Net
     }
 
     private static string Few(List<string> items) =>
-      string.Join(", ", items.Take(5)) + (items.Count > 5 ? $" and {items.Count - 5} more" : "");
+      string.Join(", ", items.Take(5).Select(x => x.Length > 80 ? x.Substring(0, 80) + "..." : x)) // a recipe's id lists its ingredients
+      + (items.Count > 5 ? $" and {items.Count - 5} more" : "");
 
     /// <summary>Names come from other players: no control characters or rich-text tags, and a length cap.</summary>
     public static string CleanName(string name)
@@ -160,6 +161,9 @@ namespace TinyMultiplayer.Net
 
     /// <summary>Chat lines get the same treatment as names, with a longer cap. "" means don't send it.</summary>
     public static string CleanChat(string text) => Clean(text, MaxChatLength);
+
+    /// <summary>A worker's name typed by a joiner; "" is allowed, as in the game.</summary>
+    public static string CleanGuyName(string name) => Clean(name, AnimalUpdate.MaxName);
 
     private static string Clean(string text, int max)
     {

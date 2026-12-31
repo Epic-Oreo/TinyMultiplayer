@@ -66,6 +66,7 @@ namespace TinyMultiplayer
       "activelySitting", "sitting", "satDown", "talking", "highfive", "waving", "showEmotion", "grabbed", "shrug", "inWater",
     }.Select(Animator.StringToHash).ToArray();
     /// <summary>Client: where each worker (by index) is heading; ClientTick glides them there.</summary>
+    private static int _guyCount = -1;
     private static readonly Dictionary<int, Vector2> GuyTargets = new Dictionary<int, Vector2>();
 
     // Client
@@ -114,6 +115,13 @@ namespace TinyMultiplayer
       if (now >= _nextGuyTick)
       {
         _nextGuyTick = now + GuyTickSeconds;
+        if (Manager.instance.littleGuys.Count != _guyCount) // hired or retired: the numbers after it now mean other workers, so send them all
+        {
+          _guyCount = Manager.instance.littleGuys.Count;
+          Guys.Forget();
+          GuyDetails.Forget();
+          _nextBuildingTick = 0f;
+        }
         var guys = Guys.Diff(ReadGuys(Manager.instance));
         if (guys != null) session.BroadcastWorld(guys.Encode());
         foreach (var part in Items.Diff(ReadItems(Manager.instance))) session.BroadcastWorld(part.Encode()); // after the workers: carried items need them
@@ -146,6 +154,9 @@ namespace TinyMultiplayer
       var diff = _baseline.Diff(Read());
       if (diff != null) session.BroadcastWorld(diff.Encode());
     }
+
+    /// <summary>The next building tick sends every building in full: a joiner's copy may show something this host refused.</summary>
+    internal static void ResendBuildings() => Buildings.Forget();
 
     /// <summary>A client finished loading: bring everyone up to date, then send it everything.</summary>
     public static void OnClientReady(Session session, byte id)
@@ -190,9 +201,10 @@ namespace TinyMultiplayer
       foreach (var tile in m.tileData)
       {
         if (tile == null || tile.locked) continue;
-        state.Unlocked.Add(TileKey.Of(tile.tilePos.x, tile.tilePos.y));
+        int key = TileKey.Of(tile.tilePos.x, tile.tilePos.y);
+        state.Unlocked.Add(key);
         var s = Of(tile);
-        if (!s.IsEmpty) state.Tiles[TileKey.Of(tile.tilePos.x, tile.tilePos.y)] = s;
+        if (!s.IsEmpty) state.Tiles[key] = s;
       }
       return state;
     }
@@ -262,16 +274,26 @@ namespace TinyMultiplayer
       return bits;
     }
 
+    // Unity's .name is a native call that makes a new string each time; Read asks up to four per tile, 5 times a second.
+    // The names are of game/TinyLib assets, which don't change once loaded.
+    private static readonly Dictionary<UnityEngine.Object, string> Names = new Dictionary<UnityEngine.Object, string>();
+
+    private static string NameOf(UnityEngine.Object o)
+    {
+      if (!Names.TryGetValue(o, out string name)) Names[o] = name = o.name;
+      return name;
+    }
+
     public static TileState Of(Manager.FarmTileData t)
     {
       var s = TileState.Empty;
-      if (t.farmData != null && t.farmData.data != null) s.Farm = t.farmData.data.name;
-      if (t.floorData != null && t.floorData.data != null) s.Floor = t.floorData.data.name;
-      if (t.buildingData != null && t.buildingData.data != null) s.Building = t.buildingData.data.name;
+      if (t.farmData != null && t.farmData.data != null) s.Farm = NameOf(t.farmData.data);
+      if (t.floorData != null && t.floorData.data != null) s.Floor = NameOf(t.floorData.data);
+      if (t.buildingData != null && t.buildingData.data != null) s.Building = NameOf(t.buildingData.data);
       s.Watered = t.isDirt && t.isWatered;
       if (t.cropData != null)
       {
-        s.Crop = t.cropData.name;
+        s.Crop = NameOf(t.cropData);
         s.Planted = t.isPlanted;
         s.Harvestable = t.isHarvestable;
         s.Marked = t.isMarkedForHarvest;
@@ -282,7 +304,7 @@ namespace TinyMultiplayer
       }
       if (t.weedData != null)
       {
-        s.Weed = t.weedData.name;
+        s.Weed = NameOf(t.weedData);
         s.WeedStage = (sbyte)Mathf.Clamp(Mathf.FloorToInt(t.weedGrowth / Mathf.Max(1f, t.weedData.growthTimeInSeconds) * 8f), 0, 8);
         s.WeedGrowth = t.weedGrowth;
       }
@@ -569,8 +591,30 @@ namespace TinyMultiplayer
       if (ghost.ob != null) ItemTracker.ReleaseItem(ghost);
     }
 
+    /// <summary>
+    /// Takes off the workers the host no longer has: from the first one that isn't the host's kind any more, or the
+    /// extra ones at the end. ApplyGuys makes the missing ones again. False while this player holds one of them.
+    /// </summary>
+    private static bool DropRetired(Manager m, GuyUpdate u)
+    {
+      int keep = Mathf.Min(u.Total, m.littleGuys.Count);
+      foreach (var kv in u.Guys)
+        if (kv.Key < keep && kv.Value.Type >= 0 && m.littleGuys[kv.Key] != null && (int)m.littleGuys[kv.Key].type != kv.Value.Type) keep = kv.Key;
+      if (keep == m.littleGuys.Count) return true;
+      var gone = m.littleGuys.GetRange(keep, m.littleGuys.Count - keep);
+      if (gone.Any(g => g != null && g.currentlyHeld)) return false;
+      foreach (var ghost in Ghosts.Values) // what it carries is from the shared pool and mustn't go with it
+        if (ghost.ob != null && gone.Any(g => g != null && ghost.transRef.parent == g.transform)) ghost.transRef.SetParent(null, true); // the item update after this puts it in its place
+      foreach (var g in gone)
+        if (g != null) WorkerMenu.Remove(m, g);
+      if (m.littleGuys.Count > keep) m.littleGuys.RemoveRange(keep, m.littleGuys.Count - keep); // empty places
+      foreach (int key in GuyTargets.Keys.Where(k => k >= keep).ToList()) GuyTargets.Remove(key);
+      return true;
+    }
+
     private static void ApplyGuys(Manager m, GuyUpdate u)
     {
+      if (!DropRetired(m, u)) return;
       foreach (var kv in u.Guys)
       {
         if (kv.Value.Type < 0) continue; // a null slot on the host
@@ -584,8 +628,6 @@ namespace TinyMultiplayer
         if (!GuyTargets.ContainsKey(kv.Key)) MoveGuy(guy, to); // first sighting: jump there
         GuyTargets[kv.Key] = to;
       }
-      if (u.Total < m.littleGuys.Count)
-        WarnOnce("fewer guys", $"The host has {u.Total} workers and this copy {m.littleGuys.Count}; the extra ones stand still.");
     }
 
     /// <summary>Client: a worker this player just dropped stays where it was put until the host's update for it arrives.</summary>
@@ -620,8 +662,6 @@ namespace TinyMultiplayer
 
     // ---------------- workers' details: what the worker menu shows and the save keeps ----------------
 
-    private static readonly string[] Jobs = { "C", "H", "P", "W", "F" };
-
     private static Dictionary<int, Dictionary<string, string>> ReadGuyDetails(Manager m)
     {
       var now = new Dictionary<int, Dictionary<string, string>>();
@@ -629,14 +669,14 @@ namespace TinyMultiplayer
       {
         var g = m.littleGuys[i];
         if (g == null) continue;
-        bool[] jobs = { g.focus_Carry, g.focus_Harvest, g.focus_Plant, g.focus_Water, g.enable_Fishing };
         now[i] = new Dictionary<string, string>
         {
           ["name"] = g.playerSetName ?? "",
-          ["jobs"] = string.Concat(jobs.Select((on, j) => on ? Jobs[j] : "")),
+          ["jobs"] = new string(WorkerMenu.Jobs.Where(j => WorkerMenu.Has(g, j)).ToArray()),
           ["hat"] = g.equippedHat && g.CosmeticHat != null ? g.CosmeticHat.idNum.ToString(CultureInfo.InvariantCulture) : "-1",
           ["levels"] = string.Join(",", new[] { g.levelup_CurrentLevel, g.levelup_UsedLevels, g.levelup_SpeedUpgradeLevel, g.levelup_CarryUpgradeLevel, g.currentFishingLevel }
             .Select(n => n.ToString(CultureInfo.InvariantCulture))),
+          ["auto"] = g.autoLevelEnabled ? "1" : "0",
         };
       }
       return now;
@@ -646,23 +686,25 @@ namespace TinyMultiplayer
 
     private static void ApplyGuyDetails(Manager m, BuildingUpdate u)
     {
+      bool jobsChanged = false, hatsChanged = false;
       foreach (var entry in u.Buildings)
       {
         if (entry.Key < 0 || entry.Key >= m.littleGuys.Count || m.littleGuys[entry.Key] == null) continue; // spawned by the worker update before this
         var g = m.littleGuys[entry.Key];
         var d = entry.Value;
-        if (d.TryGetValue("name", out string name) && name.Length > 0) g.playerSetName = name;
+        if (d.TryGetValue("name", out string name)) WorkerMenu.ShowName(g, name);
         if (d.TryGetValue("jobs", out string jobs))
         {
-          g.focus_Carry = jobs.Contains("C"); g.focus_Harvest = jobs.Contains("H"); g.focus_Plant = jobs.Contains("P");
-          g.focus_Water = jobs.Contains("W"); g.enable_Fishing = jobs.Contains("F");
+          foreach (char job in WorkerMenu.Jobs) WorkerMenu.Set(g, job, jobs.IndexOf(job) >= 0);
+          jobsChanged = true;
         }
         if (d.TryGetValue("hat", out string hat) && int.TryParse(hat, NumberStyles.Integer, CultureInfo.InvariantCulture, out int hatId))
         {
           if (_cosmetics == null) _cosmetics = Resources.LoadAll<CosmeticData>("Cosmetics").ToList(); // as SaveManager.Load finds hats
           CosmeticData want = hatId < 0 ? null : _cosmetics.FirstOrDefault(c => c != null && c.idNum == hatId);
-          if (g.CosmeticHat != want) g.CosmeticHat = want; // its setter shows or hides the hat
+          if (g.CosmeticHat != want) { g.CosmeticHat = want; hatsChanged = true; } // its setter shows or hides the hat
         }
+        if (d.TryGetValue("auto", out string auto)) g.autoLevelEnabled = auto == "1";
         if (d.TryGetValue("levels", out string levels))
         {
           int[] n = levels.Split(',').Select(s => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : -1).ToArray();
@@ -673,6 +715,8 @@ namespace TinyMultiplayer
           }
         }
       }
+      if (jobsChanged) WorkerMenu.RedrawJobs(m);
+      if (hatsChanged) WorkerMenu.RedrawWardrobe(m);
     }
 
     private static void ApplyInventory(Manager m, Dictionary<string, int> want)
@@ -704,6 +748,7 @@ namespace TinyMultiplayer
         var held = new List<LittleGuy.ItemHeld> { new LittleGuy.ItemHeld { item = item, itemRefComp = new ItemRef { itemRef = item } } };
         m.AddItems(held, true, kv.Value - n);
       }
+      WorkerMenu.RedrawWardrobe(m); // it lists the hats in storage
     }
 
     private static void ApplyTile(Manager m, Manager.FarmTileData t, TileState want)

@@ -23,7 +23,7 @@ namespace TinyMultiplayer
       // change (planting, placing, demolishing, buying land) into actions for the host.
       (typeof(LittleGuy), "Update"),
       (typeof(LittleGuy), "FixedUpdate"), // walks the path: WorldSync moves them instead
-      (typeof(AutoSeeder), "Update"),
+      // AutoSeeder.Update: SeederSync keeps only its edit mode on copies.
       (typeof(Manager), "SpeedChange"), // the host sets the speed
       (typeof(Animal), "Update"),        // walking, eating: AnimalSync shows the host's
       // Animal.FixedUpdate (hunger, producing, sounds): AnimalHooks.FixedUpdate keeps only the sounds on copies.
